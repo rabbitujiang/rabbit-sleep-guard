@@ -201,7 +201,10 @@ final class PhoneOperator {
             }
             if ((input == null || !input.isEditable()) && editable.size() == 1) input = editable.get(0);
         }
-        if (input == null || !input.isEditable()) { fail("没找到要写字的输入框，先点一下它"); return; }
+        if (input == null || !input.isEditable()) {
+            if (s.has("x")) { pasteAt(s, index); return; }
+            fail("没找到要写字的输入框，先点一下它（读不到界面的 App 要用 ref:[x,y] 指位置，会改成粘贴）"); return;
+        }
         String text = s.optString("text");
         String old = input.getText() == null || input.isShowingHintText() ? "" : input.getText().toString();
         String value = s.optBoolean("clear", true) ? text : old + text;
@@ -209,6 +212,28 @@ final class PhoneOperator {
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
         if (!input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) { fail("输入框不让写"); return; }
         verify(input, value, s, index, 0);
+    }
+
+    /** Apps like WeChat hide their views from accessibility: put the text on the clipboard, long-press the field, tap 粘贴. */
+    private void pasteAt(JSONObject s, int index) {
+        String text = s.optString("text");
+        android.content.ClipboardManager cm = (android.content.ClipboardManager) service.getSystemService(Context.CLIPBOARD_SERVICE);
+        try { cm.setPrimaryClip(android.content.ClipData.newPlainText("rabbit", text)); }
+        catch (RuntimeException e) { fail("放不进剪贴板：" + e.getMessage()); return; }
+        float x = px(s, "x"), y = py(s, "y");
+        gesture(x, y, x, y, 800, () -> main.postDelayed(() -> findPaste(index, System.currentTimeMillis() + 2500), 400));
+    }
+
+    private void findPaste(int index, long deadline) {
+        AccessibilityNodeInfo node = findText("粘贴", false);
+        if (node == null) node = findText("Paste", false);
+        if (node != null) {
+            Rect r = new Rect(); node.getBoundsInScreen(r);
+            gesture(r.exactCenterX(), r.exactCenterY(), r.exactCenterX(), r.exactCenterY(), 60, () -> ok(index, "读不到输入框，已用剪贴板粘贴（没法读回核对，看一眼图）", 600));
+            return;
+        }
+        if (System.currentTimeMillis() < deadline) { main.postDelayed(() -> findPaste(index, deadline), 250); return; }
+        fail("字已放进剪贴板、也长按了，但没找到「粘贴」，看图点它");
     }
 
     /** Web pages update the field a moment later, so read back a few times before calling it a mismatch. */
