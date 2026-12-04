@@ -94,3 +94,36 @@ test('phone actions ride the screen queue and accept done results', async () => 
   assert.notEqual(out.isError, true);
   s.close();
 });
+
+test('look + do: numbered list, refs resolve to points, stale refs refused, steps stop on failure', async () => {
+  const s = new ScreenShareService();
+  const ui = { width: 1000, height: 2000, app: '微信', pkg: 'com.tencent.mm', elements: [
+    { r: 'button', t: '返回', b: [0, 0, 100, 100], f: 'k' },
+    { r: 'input', t: '', b: [0, 1800, 800, 1900], f: 'kf' },
+    { r: 'button', t: '发送', b: [800, 1800, 1000, 1900], f: 'k' },
+  ] };
+  const phone = async (answer) => {
+    for (let i = 0; i < 50; i++) {
+      await new Promise(r => setTimeout(r, 20));
+      const p = s.poll({ enabled: true, available: true });
+      if (p.request) return [p.request, s.upload({ id: p.request.id, done: true, ui, ...answer(p.request) })];
+    }
+  };
+  s.poll({ enabled: true, available: true });
+  let [req, up] = await Promise.all([phone(() => ({ results: [] })), s.look('claude', {})]).then(([a, b]) => [a[0], b]);
+  assert.equal(req.kind, 'steps'); assert.equal(req.steps.length, 0); assert.equal(req.image, false);
+  assert.match(up.content[0].text, /3 按钮「发送」\(可点\) @0\.900,0\.925/);
+  assert.equal(up.content.length, 1);
+  let sent;
+  const out = await Promise.all([phone(r => { sent = r.steps; return { results: [{ ok: true }, { ok: false, note: '找不到' }] }; }),
+    s.doSteps('claude', { actions: [{ tap: 3 }, { tap_text: '确定' }, { key: 'back' }] })]);
+  assert.deepEqual([sent[0].type, sent[0].x, sent[0].y], ['tap', 0.9, 0.925]);
+  assert.equal(out[1].isError, true);
+  assert.match(out[1].content[0].text, /第3步 按 back：没做/);
+  const stale = await Promise.all([phone(() => ({ results: [] })), s.doSteps('claude', { actions: [{ tap: 9 }] })]);
+  assert.equal(stale[0][0].steps.length, 0);
+  assert.match(stale[1].content[0].text, /编号 9 不在/);
+  const bad = await s.doSteps('claude', { actions: [{ fly: 1 }] });
+  assert.match(bad.content[0].text, /不认识/);
+  s.close();
+});

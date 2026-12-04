@@ -19,6 +19,7 @@ import android.os.PowerManager;
 import android.util.Base64;
 import android.view.Display;
 import android.widget.Toast;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -97,7 +98,8 @@ public final class ScreenShareController {
                 lastUnavailableReported = !ready && result.optBoolean("ok");
                 JSONObject request = result.optJSONObject("request");
                 if (request != null && current == generation && available()) {
-                    if ("action".equals(request.optString("kind"))) perform(request);
+                    if ("steps".equals(request.optString("kind"))) steps(request);
+                    else if ("action".equals(request.optString("kind"))) perform(request);
                     else capture(request, current);
                 }
                 else schedule();
@@ -198,6 +200,27 @@ public final class ScreenShareController {
             }, main);
             if (!sent) failure(id, "gesture_not_dispatched");
         } catch (Exception error) { failure(id, "action_failed"); }
+    }
+
+    /** Several steps, then one read of the screen (Poki-style look/do). */
+    private void steps(JSONObject request) {
+        busy = true;
+        String id = request.optString("id");
+        if (Build.VERSION.SDK_INT < 30 || System.currentTimeMillis() >= request.optLong("expires_at")) { failure(id, "action_unavailable"); return; }
+        JSONArray list = request.optJSONArray("steps");
+        String who = viewerName(request.optString("viewer"));
+        Toast.makeText(service, list != null && list.length() > 0 ? who + "正在帮你操作手机" : who + "正在读屏幕", Toast.LENGTH_SHORT).show();
+        try {
+            new PhoneOperator(service, main).run(list, request.optBoolean("image"), (results, ui, jpeg) -> {
+                if (closed) return;
+                JSONObject body = object("id", id, "done", true, "results", results, "ui", ui);
+                if (jpeg != null) { try { body.put("data", jpeg); } catch (Exception ignored) { } }
+                network.execute(() -> {
+                    exchange("/api/device/screen/result", body);
+                    main.post(() -> { busy = false; schedule(); });
+                });
+            });
+        } catch (Exception error) { failure(id, "steps_failed"); }
     }
 
     private void globalAction(String id, int action) {

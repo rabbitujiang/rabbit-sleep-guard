@@ -153,6 +153,8 @@ test("static bearer token gives server Codex access to MCP", async () => {
       "get_phone_app_usage",
       "get_phone_screen",
       "operate_phone",
+      "look_phone",
+      "phone_do",
       "activate_sleep_guard",
       "deactivate_sleep_guard",
       "get_sleep_guard_status",
@@ -270,7 +272,7 @@ test("OAuth DCR and PKCE authorize an official-client MCP session", async () => 
     });
     assert.equal(response.status, 200);
     const listed = await response.json();
-    assert.equal(listed.result.tools.length, 7);
+    assert.equal(listed.result.tools.length, 9);
     assert.deepEqual(listed.result.tools[0].securitySchemes, [
       { type: "oauth2", scopes: ["sleep_guard:write"] },
     ]);

@@ -175,6 +175,13 @@ git grep -nE 'ANDROID_DEVICE_TOKEN|CODEX_CONTROL_TOKEN|OWNER_APPROVAL_CODE'
 确认真实的 `.env`、`server/data/`、`artifacts/`、APK、签名文件仍显示为忽略项，搜索结果中的密钥只来自变量名、示例占位值或文档说明。GitHub Actions 只读取仓库 Secrets 中的 Android 签名材料，不读取部署密钥；APK 不包含服务器配置。
 
 
+## 读清单、连做几步（v0.7.4，参考 Poki 的 look / do）
+
+- `look_phone`：读前台应用和带编号的元素清单（类型、文字、勾选/聚焦等状态、中心坐标比例），默认不截图；`image:true` 才附一张长边 1000 像素的小图。清单为空（游戏、视频、自绘界面）时再看图按坐标操作。
+- `phone_do`：一次最多 20 步，按顺序做，失败就停，最后只读一次屏幕；清单里用 `+` 标出新出现的元素并列出消失的。动作：`tap`（编号或 [x,y]）、`tap_text`（按文字找，最多等 4 秒）、`long_press`、`type`（先点 ref 再写入，写完读回核对，可 `enter`）、`key`（back/home/recents/notifications/enter）、`swipe`（方向或 `in` 某个区域）、`scroll_to`（自己翻到文字出现）、`launch`（按应用名或包名打开）、`wait`。
+- 编号只对同一伴侣最近一次清单有效，60 秒过期；用了过期或不存在的编号时什么都不做，直接返回新清单。
+- 读树需要无障碍服务的 `flagRetrieveInteractiveWindows`，升级后如读不到别的窗口，关掉无障碍再开一次。自家悬浮兔子不进清单。
+
 ## 按需看屏幕（v0.5.0）
 
 在手机“陪伴 · 看屏幕”中开启共享并确认说明。需要 Android 11+ 和已开启的无障碍服务；更新后如权限未刷新，可关闭再开启无障碍。调用 `get_phone_screen`，参数 `viewer` 为 `codex`、`claude` 或 `agy`，手机提示对应名称。名称由可信客户端声明，不作为鉴权凭据。
