@@ -1,6 +1,12 @@
 package com.rabbit.sleepguard;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.os.Bundle;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -90,7 +96,10 @@ public final class ScreenShareController {
                 if (closed) return;
                 lastUnavailableReported = !ready && result.optBoolean("ok");
                 JSONObject request = result.optJSONObject("request");
-                if (request != null && current == generation && available()) capture(request, current);
+                if (request != null && current == generation && available()) {
+                    if ("action".equals(request.optString("kind"))) perform(request);
+                    else capture(request, current);
+                }
                 else schedule();
             });
         });
@@ -117,7 +126,7 @@ public final class ScreenShareController {
                         final Bitmap source = bitmap;
                         bitmap = null;
                         String viewer = request.optString("viewer");
-                        String name = "codex".equals(viewer) ? "季恒远" : "claude".equals(viewer) ? "Claude" : "agy".equals(viewer) ? "阿行" : "伴侣";
+                        String name = viewerName(viewer);
                         Toast.makeText(service, name + "正在看这一张屏幕", Toast.LENGTH_LONG).show();
                         network.execute(() -> {
                             Bitmap scaled = null;
@@ -148,6 +157,68 @@ public final class ScreenShareController {
                 @Override public void onFailure(int code) { failure(id, "android_screenshot_error_" + code); }
             });
         } catch (Exception error) { failure(id, "screenshot_permission_unavailable"); }
+    }
+
+    private static String viewerName(String viewer) {
+        return "codex".equals(viewer) ? "季恒远" : "claude".equals(viewer) ? "Claude" : "agy".equals(viewer) ? "阿行" : "伴侣";
+    }
+
+    /** Runs one requested tap / swipe / text / global action, then reports done or an error. */
+    private void perform(JSONObject request) {
+        busy = true;
+        String id = request.optString("id");
+        JSONObject action = request.optJSONObject("action");
+        if (action == null || Build.VERSION.SDK_INT < 30 || System.currentTimeMillis() >= request.optLong("expires_at")) { failure(id, "action_unavailable"); return; }
+        String type = action.optString("type");
+        Toast.makeText(service, viewerName(request.optString("viewer")) + "正在帮你操作手机", Toast.LENGTH_SHORT).show();
+        try {
+            switch (type) {
+                case "back": globalAction(id, AccessibilityService.GLOBAL_ACTION_BACK); return;
+                case "home": globalAction(id, AccessibilityService.GLOBAL_ACTION_HOME); return;
+                case "recents": globalAction(id, AccessibilityService.GLOBAL_ACTION_RECENTS); return;
+                case "type_text": typeText(id, action.optString("text")); return;
+                default: break;
+            }
+            Rect bounds = ((WindowManager) service.getSystemService(Context.WINDOW_SERVICE)).getMaximumWindowMetrics().getBounds();
+            float x = (float) action.optDouble("x") * bounds.width(), y = (float) action.optDouble("y") * bounds.height();
+            Path path = new Path();
+            path.moveTo(x, y);
+            long duration;
+            if ("tap".equals(type)) duration = 60;
+            else if ("long_press".equals(type)) duration = 800;
+            else if ("swipe".equals(type)) {
+                path.lineTo((float) action.optDouble("to_x") * bounds.width(), (float) action.optDouble("to_y") * bounds.height());
+                duration = Math.max(80, Math.min(3000, action.optLong("duration_ms", 300)));
+            } else { failure(id, "unknown_action"); return; }
+            GestureDescription gesture = new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(path, 0, duration)).build();
+            boolean sent = service.dispatchGesture(gesture, new AccessibilityService.GestureResultCallback() {
+                @Override public void onCompleted(GestureDescription g) { done(id); }
+                @Override public void onCancelled(GestureDescription g) { failure(id, "gesture_cancelled"); }
+            }, main);
+            if (!sent) failure(id, "gesture_not_dispatched");
+        } catch (Exception error) { failure(id, "action_failed"); }
+    }
+
+    private void globalAction(String id, int action) {
+        if (service.performGlobalAction(action)) done(id); else failure(id, "global_action_failed");
+    }
+
+    private void typeText(String id, String text) {
+        AccessibilityNodeInfo node = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (node == null) { failure(id, "no_focused_input"); return; }
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        boolean ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+        if (ok) done(id); else failure(id, "set_text_failed");
+    }
+
+    private void done(String id) {
+        if (closed) return;
+        network.execute(() -> {
+            exchange("/api/device/screen/result", object("id", id, "done", true));
+            main.post(() -> { busy = false; schedule(); });
+        });
     }
 
     private void failure(String id, String error) {

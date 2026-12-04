@@ -30,6 +30,10 @@ export function loadConfig(overrides = {}) {
     autoStartHour: integer("AUTO_START_HOUR", 1, 0, 23),
     utcOffsetMinutes: integer("UTC_OFFSET_MINUTES", 480, -720, 840),
     accessTokenTtlDays: integer("ACCESS_TOKEN_TTL_DAYS", 90, 1, 365),
+    // Floating orb: optional. Without a token the orb endpoints answer "not configured".
+    orbRelayUrl: (process.env.ORB_RELAY_URL ?? "http://127.0.0.1:3011").replace(/\/$/, ""),
+    orbToken: (process.env.ORB_TOKEN ?? "").trim(),
+    orbOpenUrl: (process.env.ORB_OPEN_URL ?? "").trim(),
   };
   Object.assign(config, overrides);
   if (!/^https:\/\//.test(config.publicBaseUrl) && !/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(config.publicBaseUrl)) {

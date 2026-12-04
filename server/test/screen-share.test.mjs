@@ -80,3 +80,17 @@ test('HTTP auth separation and real MCP request/poll/upload/image pipeline', asy
     assert.equal(second.ok,false);
   } finally { server.closeAllConnections(); await new Promise(r=>server.close(r)); await rm(dir,{recursive:true,force:true}); }
 });
+test('phone actions ride the screen queue and accept done results', async () => {
+  const s = new ScreenShareService();
+  assert.equal((await s.act('claude', {type:'tap', x:2, y:0})).isError, true);
+  s.poll({enabled:true, available:true});
+  const pending = s.act('claude', {type:'tap', x:0.5, y:0.25});
+  const got = s.poll({enabled:true, available:true}).request;
+  assert.equal(got.kind, 'action');
+  assert.deepEqual(got.action, {type:'tap', x:0.5, y:0.25});
+  assert.equal(s.upload({id:got.id, data}).ok, false);
+  assert.equal(s.upload({id:got.id, done:true}).ok, true);
+  const out = await pending;
+  assert.notEqual(out.isError, true);
+  s.close();
+});

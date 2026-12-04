@@ -141,7 +141,7 @@ test('unverified system data cannot masquerade as screen time, including old sna
  assert.equal((await store.readAppUsage(null)).diagnostics,undefined);
 });
 
-test('event candidates stay quarantined and are validated against the requested window',async t=>{
+test('event usage is the screen time and is validated against the requested window',async t=>{
  const {svc}=await fixture(t);
  const report=sample(); report.source='android_usage_stats';
  for(const range of Object.values(report.ranges)) {
@@ -153,12 +153,18 @@ test('event candidates stay quarantined and are validated against the requested 
  }
  assert.equal((await svc.report(report,now)).ok,true);
  const result=await svc.query('today',now);
- assert.equal(result.ok,false); assert.equal(result.usable_for_screen_time,false);
+ assert.equal(result.ok,true); assert.equal(result.usable_for_screen_time,true);
+ assert.equal(result.source,'events_screen_v1');
  assert.equal(result.event_usage,undefined);
- assert.equal(result.candidate_event_usage.screen_on_ms,120000);
- assert.equal(result.candidate_event_usage.apps_overlapping[0].package_name,'a.big');
- assert.equal(result.candidate_event_usage.requested_start,result.requested_start);
- assert.match(result.note,/candidate_event_usage/);
+ assert.equal(result.total_ms,90000);
+ assert.equal(result.screen_on_ms,120000);
+ assert.equal(result.apps[0].package_name,'a.big');
+ assert.equal(result.apps.length,2);
+ assert.equal(result.start,result.requested_start);
+ assert.equal(result.end,result.requested_end);
+ assert.equal(result.interval_expanded,false);
+ assert.equal(result.coverage_complete,true);
+ assert.ok(result.raw_android_usage);
  const span=Date.parse(report.ranges.today.requested_end)-Date.parse(report.ranges.today.requested_start);
  for(const change of [
   e=>{e.method='other';},
@@ -173,5 +179,12 @@ test('event candidates stay quarantined and are validated against the requested 
  }
  const without=structuredClone(report); delete without.ranges.today.event_usage;
  assert.equal((await svc.report(without,now+1000)).ok,true);
- assert.equal((await svc.query('today',now+1000)).candidate_event_usage,undefined);
+ const plain=await svc.query('today',now+1000);
+ assert.equal(plain.ok,false); assert.equal(plain.usable_for_screen_time,false);
+ assert.equal(plain.error,'screen_time_source_unverified');
+ const late=structuredClone(report);
+ late.captured_at=new Date(now+2000).toISOString();
+ late.ranges.today.event_usage.first_event_at=new Date(Date.parse(late.ranges.today.requested_start)+1000).toISOString();
+ assert.equal((await svc.report(late,now+2000)).ok,true);
+ assert.equal((await svc.query('today',now+2000)).coverage_complete,false);
 });

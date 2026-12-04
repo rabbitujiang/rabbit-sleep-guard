@@ -58,6 +58,25 @@ export async function createSleepGuardServer(config) {
           const result = screenShare.upload(body);
           return json(response, result.ok ? 200 : 422, result);
         }
+        if (url.pathname === "/api/device/orb" || url.pathname === "/api/device/orb/poke") {
+          // The phone never holds a Rabbit Warren key: this server asks on its behalf.
+          if (config.orbToken.length < 24) return json(response, 200, { ok: false, error: "orb_not_configured" });
+          const poke = url.pathname.endsWith("/poke");
+          if (request.method !== (poke ? "POST" : "GET")) return json(response, 405, { ok: false, error: "method_not_allowed" });
+          try {
+            const upstream = await fetch(config.orbRelayUrl + (poke ? "/orb/poke" : "/orb/unread"), {
+              method: poke ? "POST" : "GET",
+              headers: { authorization: "Bearer " + config.orbToken },
+              signal: AbortSignal.timeout(8000),
+            });
+            if (!upstream.ok) return json(response, 200, { ok: false, error: "orb_upstream_" + upstream.status });
+            const data = await upstream.json();
+            if (poke) return json(response, 200, { ok: true, sent: data.sent === true });
+            return json(response, 200, { ok: true, unread: data.unread ?? {}, total: Number(data.total) || 0, open_url: config.orbOpenUrl });
+          } catch {
+            return json(response, 200, { ok: false, error: "orb_upstream_unreachable" });
+          }
+        }
         if (request.method === "GET" && url.pathname === "/api/device/status") {
           return json(response, 200, {
             ok: true,

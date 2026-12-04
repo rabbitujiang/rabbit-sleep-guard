@@ -257,3 +257,12 @@ java -cp /tmp/usage-tests UsageTimelineTest
 - `EventAccounting` 按系统事件重放，只在亮屏期间计应用时间；灭屏会关闭所有会话，所以漏掉暂停事件的 App 不会一直累计。首个亮灭屏事件之前的时间视为未知，不猜。
 - 同时上报亮屏时长、解锁后时长，以及两种应用口径（允许分屏重叠、单前台），核对后再定用哪一种。
 - 服务端放在 `candidate_event_usage`，仍返回 `ok:false`、`usable_for_screen_time:false`。没有核对一致之前不得当作真实使用时长。
+
+## 事件算法转正（服务端，2026-11-05）
+
+按手机主人的截图对过两天，事件算法转为屏幕时长数据源。11/2：总时长 14:53 / 14:59，Chrome、微信、王者荣耀、小红书、录音机差距都在一分钟内；11/4：总时长 21:23 / 21:30，Chrome、微信、系统桌面、王者荣耀差距都在一分钟内。总时长两次都多算 6～7 分钟，原因未查明，不做缩放；单前台口径偏差大，不采用。
+
+- 服务端用 `unlocked_ms` 作 `total_ms`，`apps_overlapping` 作 `apps`，返回 `ok:true`、`usable_for_screen_time:true`、`source:'events_screen_v1'`。
+- `coverage_complete` 为假表示手机最早记录晚于区间起点。
+- 快照没有 `event_usage` 时仍返回 `screen_time_source_unverified`。
+- App 统计页从 v0.6.5 起直接显示事件算法的结果（解锁后时长为屏幕使用时长）。
