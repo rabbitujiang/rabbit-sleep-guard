@@ -208,9 +208,15 @@ final class PhoneOperator {
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
         if (!input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) { fail("输入框不让写"); return; }
+        verify(input, value, s, index, 0);
+    }
+
+    /** Web pages update the field a moment later, so read back a few times before calling it a mismatch. */
+    private void verify(AccessibilityNodeInfo input, String value, JSONObject s, int index, int tries) {
         input.refresh();
         String now = input.getText() == null ? "" : input.getText().toString();
         boolean verified = input.isPassword() || now.equals(value);
+        if (!verified && tries < 5) { main.postDelayed(() -> verify(input, value, s, index, tries + 1), 250); return; }
         if (!verified) { fail("写进去后读回来不一致：「" + clip(now, 30) + "」"); return; }
         if (s.optBoolean("enter")) {
             final AccessibilityNodeInfo field = input;
