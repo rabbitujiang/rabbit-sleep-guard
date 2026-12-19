@@ -16,4 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "RabbitSleepGuard"
 include(":app")
-
+include(":hands")

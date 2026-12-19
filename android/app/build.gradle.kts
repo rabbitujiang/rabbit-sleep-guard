@@ -10,8 +10,8 @@ android {
         applicationId = "com.rabbit.sleepguard"
         minSdk = 26
         targetSdk = 35
-        versionCode = 29
-        versionName = "0.8.3"
+        versionCode = 30
+        versionName = "0.9.0"
     }
 
     buildTypes {
@@ -33,6 +33,13 @@ android {
     buildFeatures {
         buildConfig = true
         aidl = true
+    }
+
+    sourceSets {
+        getByName("main") {
+            java.srcDir("../shared/java")
+            aidl.srcDir("../shared/aidl")
+        }
     }
 
     compileOptions {

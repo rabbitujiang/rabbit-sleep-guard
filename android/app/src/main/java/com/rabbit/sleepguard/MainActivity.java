@@ -76,6 +76,8 @@ public final class MainActivity extends Activity {
     private boolean updatingSharing;
     private TextView shizukuDetail;
     private Switch shizukuSwitch;
+    private TextView handsDetail;
+    private Button handsEnable;
     private final rikka.shizuku.Shizuku.OnRequestPermissionResultListener shizukuPermission =
             (requestCode, result) -> runOnUiThread(() -> {
                 if (requestCode != 2104) return;
@@ -95,6 +97,7 @@ public final class MainActivity extends Activity {
             diagnose.setText(GuardProbe.label());
             renderShizuku();
             renderCompanions();
+            renderHands();
             healthUi.postDelayed(this, 1500L);
         }
     };
@@ -137,6 +140,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         GuardProbe.visible(true);
         FloatingRabbitService.sync(this, preferences);
+        HandsLink.connect(this);
         if (guardStatus != null) refreshStatus();
         healthUi.removeCallbacks(updateService);
         updateService.run();
@@ -220,7 +224,7 @@ public final class MainActivity extends Activity {
         LinearLayout guardHeader = new LinearLayout(this);
         guardHeader.setOrientation(LinearLayout.HORIZONTAL);
         guardHeader.setGravity(Gravity.CENTER_VERTICAL);
-        TextView guardTitle = text("睡眠守卫", 20, INK);
+        TextView guardTitle = text("今晚的守卫", 20, INK);
         guardTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         guardHeader.addView(guardTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         guardStatus = chip("读取中", false);
@@ -244,23 +248,90 @@ public final class MainActivity extends Activity {
         Button manualLock = button("立即锁屏", false);
         manualLock.setOnClickListener(view -> lockNow());
         guardCard.addView(manualLock, topMargin(8));
-        diagnose = button(GuardProbe.label(), false);
-        diagnose.setOnClickListener(v -> {
-            if (!preferences.configured()) { toast("请先保存服务器连接"); return; }
-            if (!GuardProbe.begin()) { toast(GuardProbe.label()); return; }
-            diagnose.setText(GuardProbe.label());
-            if (!GuardHealth.connected()) {
-                toast("如开关已关，只打开一次即可");
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-            } else toast("现在切到其他应用，诊断会自动结束");
-        });
-        guardCard.addView(diagnose, topMargin(8));
-        guardCard.addView(text("点按后向已配置的服务器发送本应用的无障碍开关、连接、浮窗和进程状态，不含屏幕内容。", 12, MUTED), topMargin(6));
         root.addView(guardCard, topMargin(14));
 
         Button usage = button("查看应用使用时长", false);
         usage.setOnClickListener(view -> startActivity(new Intent(this, UsageActivity.class)));
         root.addView(usage, topMargin(14));
+
+        TextView map = text("下面四样各管各的，互不影响，哪样想用开哪样。都不需要兔酱自己的无障碍。", 13, MUTED);
+        root.addView(map, topMargin(22));
+
+        // ① Guard via Shizuku
+        addSectionTitle(root, "① 睡眠守卫 · 用 Shizuku");
+        LinearLayout guardSetup = card(false);
+        guardSetup.addView(text("先在 Shizuku 里点启动，再回来拨开这个开关。到点后打开受限应用会被直接关掉。", 13, MUTED));
+        shizukuSwitch = toggle("Shizuku 守卫", preferences.shizukuGuard());
+        shizukuSwitch.setOnCheckedChangeListener((button, checked) -> toggleShizuku(checked));
+        guardSetup.addView(shizukuSwitch, topMargin(12));
+        shizukuDetail = text("", 13, MINT);
+        guardSetup.addView(shizukuDetail, topMargin(4));
+        lockScreen = toggle("回去睡觉后熄屏", preferences.lockScreen());
+        lockScreen.setOnCheckedChangeListener((button, checked) -> preferences.setLockScreen(checked));
+        guardSetup.addView(lockScreen, topMargin(12));
+        Button admin = button("允许设备管理锁屏（熄屏要用）", false);
+        admin.setOnClickListener(view -> requestDeviceAdmin());
+        guardSetup.addView(admin, topMargin(8));
+        Button background = button("打开应用后台设置", false);
+        background.setOnClickListener(view -> startActivity(new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))));
+        guardSetup.addView(background, topMargin(8));
+        root.addView(guardSetup, topMargin(10));
+
+        // ② Screen via system projection
+        addSectionTitle(root, "② 看屏幕 · 系统共享");
+        LinearLayout shareCard = card(false);
+        projectionButton = button("开始系统共享", true);
+        projectionButton.setOnClickListener(v -> toggleProjection());
+        shareCard.addView(projectionButton);
+        projectionDetail = text("", 13, MINT);
+        shareCard.addView(projectionDetail, topMargin(8));
+        shareCard.addView(text("点了系统会弹窗，选允许。伴侣每看一次都会提示。熄屏或点停止就断开，下次要再点一次。", 13, MUTED), topMargin(6));
+        root.addView(shareCard, topMargin(10));
+
+        // ③ Controls via the separate helper app
+        addSectionTitle(root, "③ 帮你点手机 · 兔酱帮手");
+        LinearLayout handsCard = card(false);
+        handsDetail = text("", 14, MINT);
+        handsCard.addView(handsDetail);
+        handsCard.addView(text("帮手是单独装的小 app，只有无障碍。要它干活得同时开着 ② 看屏幕。", 13, MUTED), topMargin(6));
+        handsEnable = button("用 Shizuku 一键开帮手", true);
+        handsEnable.setOnClickListener(v -> enableHands(0));
+        handsCard.addView(handsEnable, topMargin(12));
+        Button handsManual = button("去无障碍设置里手动开", false);
+        handsManual.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        handsCard.addView(handsManual, topMargin(8));
+        root.addView(handsCard, topMargin(10));
+
+        // ④ Floating rabbit
+        addSectionTitle(root, "④ 悬浮兔子");
+        LinearLayout orbCard = card(false);
+        Switch orbSwitch = toggle("单击冒爱心，双击戳一戳，长按回窝", preferences.orbEnabled());
+        orbSwitch.setOnCheckedChangeListener((button, checked) -> {
+            preferences.setOrbEnabled(checked);
+            FloatingRabbitService.sync(this, preferences);
+            renderCompanions();
+        });
+        orbCard.addView(orbSwitch);
+        orbDetail = text("", 13, MINT);
+        orbCard.addView(orbDetail, topMargin(4));
+        overlayPermission = button("允许悬浮窗", false);
+        overlayPermission.setOnClickListener(v -> openOverlaySettings());
+        orbCard.addView(overlayPermission, topMargin(10));
+        root.addView(orbCard, topMargin(10));
+
+        addSectionTitle(root, "受限应用");
+        LinearLayout appsCard = card(false);
+        TextView hint = text("到点后，勾选的应用会被守卫拦下。", 14, MUTED);
+        appsCard.addView(hint);
+        appList = new LinearLayout(this);
+        appList.setOrientation(LinearLayout.VERTICAL);
+        appsCard.addView(appList, topMargin(10));
+        populateApps();
+        Button saveApps = button("保存应用名单", true);
+        saveApps.setOnClickListener(view -> saveApps());
+        appsCard.addView(saveApps, topMargin(12));
+        root.addView(appsCard, topMargin(10));
 
         addSectionTitle(root, "连接");
         LinearLayout connectionCard = card(false);
@@ -275,93 +346,24 @@ public final class MainActivity extends Activity {
         connectionCard.addView(save, topMargin(12));
         root.addView(connectionCard, topMargin(10));
 
-        addSectionTitle(root, "执行权限");
-        LinearLayout permissions = card(false);
-        TextView permissionHint = text("独立模式：悬浮兔子用悬浮窗权限，守卫用 Shizuku，看屏幕用下方的系统共享。三项都不必开启无障碍。", 14, MUTED);
-        permissions.addView(permissionHint);
-        Button accessibility = button("无障碍设置（旧模式，可选）", false);
+        // Legacy: 兔酱's own accessibility service, folded away.
+        Button legacyToggle = button("旧模式（兔酱自己的无障碍）· 展开", false);
+        LinearLayout legacyCard = card(false);
+        legacyCard.setVisibility(View.GONE);
+        legacyToggle.setOnClickListener(v -> {
+            boolean show = legacyCard.getVisibility() != View.VISIBLE;
+            legacyCard.setVisibility(show ? View.VISIBLE : View.GONE);
+            legacyToggle.setText(show ? "旧模式（兔酱自己的无障碍）· 收起" : "旧模式（兔酱自己的无障碍）· 展开");
+        });
+        root.addView(legacyToggle, topMargin(24));
+        legacyCard.addView(text("这是 0.8 以前的老办法：守卫、看屏幕、代操作全靠兔酱自己的无障碍。vivo 新版 i管家会把它删掉，这台手机上用上面 ①②③ 就够了，这里不用管。", 13, MUTED));
+        Button accessibility = button("无障碍设置", false);
         accessibility.setOnClickListener(view -> {
             GuardHealth.record(this, "打开无障碍设置", GuardHealth.connected());
             startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
         });
-        permissions.addView(accessibility, topMargin(14));
-
-        lockScreen = new Switch(this);
-        lockScreen.setText("回去睡觉后熄屏");
-        lockScreen.setTextColor(INK);
-        lockScreen.setTextSize(15f);
-        lockScreen.setChecked(preferences.lockScreen());
-        lockScreen.setThumbTintList(new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{MINT, Color.rgb(117, 128, 158)}));
-        lockScreen.setTrackTintList(new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{Color.argb(110, 128, 236, 213), Color.argb(75, 117, 128, 158)}));
-        lockScreen.setOnCheckedChangeListener((button, checked) -> preferences.setLockScreen(checked));
-        permissions.addView(lockScreen, topMargin(10));
-
-        Switch orbSwitch = new Switch(this);
-        orbSwitch.setText("悬浮兔子 · 单击冒爱心，双击戳一戳，长按回窝");
-        orbSwitch.setTextColor(INK);
-        orbSwitch.setTextSize(15f);
-        orbSwitch.setChecked(preferences.orbEnabled());
-        orbSwitch.setThumbTintList(new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{MINT, Color.rgb(117, 128, 158)}));
-        orbSwitch.setTrackTintList(new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{Color.argb(110, 128, 236, 213), Color.argb(75, 117, 128, 158)}));
-        orbSwitch.setOnCheckedChangeListener((button, checked) -> {
-            preferences.setOrbEnabled(checked);
-            FloatingRabbitService.sync(this, preferences);
-            renderCompanions();
-        });
-        permissions.addView(orbSwitch, topMargin(10));
-
-        orbDetail = text("", 13, MUTED);
-        permissions.addView(orbDetail, topMargin(4));
-        overlayPermission = button("允许悬浮窗", true);
-        overlayPermission.setOnClickListener(v -> openOverlaySettings());
-        permissions.addView(overlayPermission, topMargin(8));
-
-        shizukuSwitch = new Switch(this);
-        shizukuSwitch.setText("Shizuku 守卫（无障碍被系统踢掉时用：到点直接关掉受限应用）");
-        shizukuSwitch.setTextColor(INK);
-        shizukuSwitch.setTextSize(15f);
-        shizukuSwitch.setChecked(preferences.shizukuGuard());
-        shizukuSwitch.setThumbTintList(new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{MINT, Color.rgb(117, 128, 158)}));
-        shizukuSwitch.setTrackTintList(new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{Color.argb(110, 128, 236, 213), Color.argb(75, 117, 128, 158)}));
-        shizukuSwitch.setOnCheckedChangeListener((button, checked) -> toggleShizuku(checked));
-        permissions.addView(shizukuSwitch, topMargin(10));
-        shizukuDetail = text("", 12, MUTED);
-        permissions.addView(shizukuDetail, topMargin(4));
-
-        Button admin = button("允许设备管理锁屏", false);
-        admin.setOnClickListener(view -> requestDeviceAdmin());
-        permissions.addView(admin, topMargin(8));
-        Button background = button("打开应用后台设置", false);
-        background.setOnClickListener(view -> startActivity(new Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))));
-        permissions.addView(background, topMargin(8));
-        root.addView(permissions, topMargin(10));
-
-        addSectionTitle(root, "陪伴 · 看屏幕");
-        LinearLayout shareCard = card(false);
-        projectionButton = button("开始系统共享", true);
-        projectionButton.setOnClickListener(v -> toggleProjection());
-        shareCard.addView(projectionButton);
-        projectionDetail = text("", 13, MINT);
-        shareCard.addView(projectionDetail, topMargin(8));
-        shareCard.addView(text("系统授权后，已连接的伴侣可按需看一张选定的画面，可能包含消息。每次看图会提示，不录制视频、不能代操作。熄屏或点停止即结束，再开需重新授权。", 13, MUTED), topMargin(8));
-        legacySharing = new Switch(this);
-        legacySharing.setText("旧模式 · 无障碍看屏幕和代操作");
-        legacySharing.setTextColor(INK);
-        legacySharing.setTextSize(14f);
-        legacySharing.setChecked(preferences.screenSharing());
+        legacyCard.addView(accessibility, topMargin(12));
+        legacySharing = toggle("旧模式 · 无障碍看屏幕和代操作", preferences.screenSharing());
         legacySharing.setOnCheckedChangeListener((v, checked) -> {
             if (updatingSharing) return;
             if (!checked) {
@@ -379,21 +381,20 @@ public final class MainActivity extends Activity {
                         renderCompanions();
                     }).setNegativeButton("取消", null).show();
         });
-        shareCard.addView(legacySharing, topMargin(16));
-        root.addView(shareCard, topMargin(10));
-
-        addSectionTitle(root, "受限应用");
-        LinearLayout appsCard = card(false);
-        TextView hint = text("睡眠守卫只识别勾选的应用；屏幕共享由上方独立开关控制。", 14, MUTED);
-        appsCard.addView(hint);
-        appList = new LinearLayout(this);
-        appList.setOrientation(LinearLayout.VERTICAL);
-        appsCard.addView(appList, topMargin(10));
-        populateApps();
-        Button saveApps = button("保存应用名单", true);
-        saveApps.setOnClickListener(view -> saveApps());
-        appsCard.addView(saveApps, topMargin(12));
-        root.addView(appsCard, topMargin(10));
+        legacyCard.addView(legacySharing, topMargin(12));
+        diagnose = button(GuardProbe.label(), false);
+        diagnose.setOnClickListener(v -> {
+            if (!preferences.configured()) { toast("请先保存服务器连接"); return; }
+            if (!GuardProbe.begin()) { toast(GuardProbe.label()); return; }
+            diagnose.setText(GuardProbe.label());
+            if (!GuardHealth.connected()) {
+                toast("如开关已关，只打开一次即可");
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            } else toast("现在切到其他应用，诊断会自动结束");
+        });
+        legacyCard.addView(diagnose, topMargin(12));
+        legacyCard.addView(text("诊断会把兔酱自己的无障碍开关、连接、浮窗和进程状态发给服务器，不含屏幕内容。", 12, MUTED), topMargin(6));
+        root.addView(legacyCard, topMargin(8));
 
         TextView footer = text("状态变化时上报 · 30 分钟轻量心跳 · 离线时沿用最近一次有效守卫状态\n兔酱睡眠守卫 v" + BuildConfig.VERSION_NAME, 12, SUBTLE);
         footer.setGravity(Gravity.CENTER);
@@ -603,7 +604,7 @@ public final class MainActivity extends Activity {
         projectionButton.setText(active ? "停止系统共享" : "开始系统共享");
         projectionButton.setEnabled(Build.VERSION.SDK_INT >= 30);
         projectionDetail.setText(Build.VERSION.SDK_INT < 30 ? "看屏幕需要 Android 11 或以上"
-                : active ? "共享中 · 仅限看图" : "系统共享未开启");
+                : active ? "共享中 · 伴侣可以看了" : "没开 · 点上面按钮开始");
         updatingSharing = true;
         legacySharing.setChecked(preferences.screenSharing());
         legacySharing.setEnabled(!active && Build.VERSION.SDK_INT >= 30);
@@ -628,6 +629,57 @@ public final class MainActivity extends Activity {
         if (requestCode != CONSENT || resultCode != RESULT_OK || data == null) return;
         try { ProjectionService.start(this, data); }
         catch (RuntimeException error) { toast("启动系统共享失败，请重试"); }
+    }
+
+    private void renderHands() {
+        if (handsDetail == null) return;
+        boolean ready = HandsLink.ready();
+        String state = HandsLink.state(this);
+        if (ready && !ProjectionService.running()) state += " · 开着 ② 看屏幕时才会动";
+        handsDetail.setText(state);
+        handsDetail.setTextColor(ready ? MINT : Color.rgb(255, 197, 143));
+        handsEnable.setText(ready ? "帮手已就绪" : "用 Shizuku 一键开帮手");
+        handsEnable.setEnabled(!ready);
+    }
+
+    /** Appends 兔酱帮手 to the system accessibility list via Shizuku, keeping everything else. */
+    private void enableHands(int attempt) {
+        if (!HandsLink.installed(this)) { toast("先装兔酱帮手，再点这里"); return; }
+        if (!ShizukuShell.granted()) { toast("Shizuku 没在运行，或还没授权给兔酱"); return; }
+        ShizukuShell.connect(this);
+        if (!ShizukuShell.ready()) {
+            if (attempt < 4) healthUi.postDelayed(() -> enableHands(attempt + 1), 800L);
+            else toast("Shizuku 连不上，过一会儿再试");
+            return;
+        }
+        String svc = HandsLink.SERVICE;
+        String command = "cur=$(settings get secure enabled_accessibility_services); "
+                + "case \"$cur\" in *" + svc + "*) ;; ''|null) settings put secure enabled_accessibility_services " + svc + " ;; "
+                + "*) settings put secure enabled_accessibility_services \"$cur:" + svc + "\" ;; esac; "
+                + "settings put secure accessibility_enabled 1; sleep 4; settings get secure enabled_accessibility_services";
+        handsEnable.setEnabled(false);
+        handsEnable.setText("正在开…");
+        ShizukuShell.run(command, (ok, output) -> runOnUiThread(() -> {
+            HandsLink.connect(this);
+            boolean kept = output != null && output.contains(HandsLink.PACKAGE + "/");
+            toast(!ok ? "Shizuku 执行失败" : kept ? "开好了，过几秒状态会变绿" : "写进去了，可四秒后又被系统删掉了");
+            renderHands();
+        }));
+    }
+
+    private Switch toggle(String label, boolean checked) {
+        Switch value = new Switch(this);
+        value.setText(label);
+        value.setTextColor(INK);
+        value.setTextSize(15f);
+        value.setChecked(checked);
+        value.setThumbTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{MINT, Color.rgb(117, 128, 158)}));
+        value.setTrackTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{Color.argb(110, 128, 236, 213), Color.argb(75, 117, 128, 158)}));
+        return value;
     }
 
     private void toggleShizuku(boolean enabled) {

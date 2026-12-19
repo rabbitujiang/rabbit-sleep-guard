@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">兔酱帮手</string>
+    <string name="accessibility_description">兔酱的手。只在你于兔酱里开着“看屏幕”时，按伴侣的请求读取界面、点击、滑动或输入，每次都会提示。本应用没有联网权限，只听同签名的兔酱指挥。</string>
+</resources>

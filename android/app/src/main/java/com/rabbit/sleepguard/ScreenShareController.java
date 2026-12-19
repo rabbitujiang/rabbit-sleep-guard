@@ -122,7 +122,11 @@ public final class ScreenShareController {
                 if (request != null && current == generation && available()) {
                     if (projection != null && request.has("kind") && !imageOnly(request)) {
                         busy = true;
-                        failure(request.optString("id"), "accessibility_required_for_controls");
+                        String kind = request.optString("kind");
+                        if (!HandsLink.ready()) failure(request.optString("id"), "accessibility_required_for_controls");
+                        else if ("steps".equals(kind)) handsSteps(request, current);
+                        else if ("action".equals(kind)) handsAction(request, current);
+                        else failure(request.optString("id"), "unknown_kind");
                     } else if (projection != null) capture(request, current);
                     else if ("steps".equals(request.optString("kind"))) steps(request);
                     else if ("action".equals(request.optString("kind"))) perform(request);
@@ -285,6 +289,54 @@ public final class ScreenShareController {
         } catch (Exception error) { failure(id, "steps_failed"); }
     }
 
+    /** Projection mode: controls go to the separate 兔酱帮手 app. */
+    private void handsSteps(JSONObject request, long current) {
+        String id = request.optString("id");
+        if (Build.VERSION.SDK_INT < 30 || System.currentTimeMillis() >= request.optLong("expires_at")) { failure(id, "action_unavailable"); return; }
+        JSONArray list = request.optJSONArray("steps");
+        String who = viewerName(request.optString("viewer"));
+        Toast.makeText(service, list != null && list.length() > 0 ? who + "正在帮你操作手机" : who + "正在读屏幕", Toast.LENGTH_SHORT).show();
+        HandsLink.steps(list, request.optBoolean("image"), (results, ui, jpeg) -> {
+            if (closed) return;
+            if (!valid(request, current)) { busy = false; schedule(); return; }
+            if (ui == null) { String note = HandsLink.firstNote(results); failure(id, "hands: " + (note == null ? "no_result" : note)); return; }
+            JSONObject body = object("id", id, "done", true, "results", results, "ui", ui);
+            if (jpeg != null) { try { body.put("data", jpeg); } catch (Exception ignored) { } }
+            network.execute(() -> {
+                if (valid(request, current)) exchange("/api/device/screen/result", body);
+                main.post(() -> { busy = false; schedule(); });
+            });
+        });
+    }
+
+    private void handsAction(JSONObject request, long current) {
+        String id = request.optString("id");
+        JSONObject action = request.optJSONObject("action");
+        if (action == null || Build.VERSION.SDK_INT < 30 || System.currentTimeMillis() >= request.optLong("expires_at")) { failure(id, "action_unavailable"); return; }
+        JSONObject step = new JSONObject();
+        try {
+            String type = action.optString("type");
+            switch (type) {
+                case "back": case "home": case "recents": step.put("type", "key").put("key", type); break;
+                case "type_text": step.put("type", "type").put("text", action.optString("text")); break;
+                case "tap": case "long_press": case "swipe":
+                    step.put("type", type).put("x", action.optDouble("x")).put("y", action.optDouble("y"));
+                    if ("swipe".equals(type)) step.put("to_x", action.optDouble("to_x")).put("to_y", action.optDouble("to_y"))
+                            .put("duration_ms", action.optLong("duration_ms", 300));
+                    break;
+                default: failure(id, "unknown_action"); return;
+            }
+        } catch (Exception bad) { failure(id, "action_failed"); return; }
+        Toast.makeText(service, viewerName(request.optString("viewer")) + "正在帮你操作手机", Toast.LENGTH_SHORT).show();
+        HandsLink.steps(new JSONArray().put(step), false, (results, ui, jpeg) -> {
+            if (closed) return;
+            if (!valid(request, current)) { busy = false; schedule(); return; }
+            String note = HandsLink.firstNote(results);
+            if (ui != null && note == null) done(id);
+            else failure(id, "hands: " + (note == null ? "no_result" : note));
+        });
+    }
+
     private void globalAction(String id, int action) {
         if (bridge.performGlobalAction(action)) done(id); else failure(id, "global_action_failed");
     }
@@ -347,6 +399,7 @@ public final class ScreenShareController {
 
     public void close() {
         closed = true; generation++;
+        if (projection != null) HandsLink.cancel();
         main.removeCallbacks(tick);
         if (projection == null) {
             settings.unregisterOnSharedPreferenceChangeListener(listener);

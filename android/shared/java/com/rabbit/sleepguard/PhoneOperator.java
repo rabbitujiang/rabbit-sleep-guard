@@ -29,8 +29,8 @@ import java.util.Locale;
  * a numbered-ready element list from the accessibility tree, plus a small screenshot when asked.
  * Modeled on Poki's look/do: one call, many steps, one read at the end.
  */
-final class PhoneOperator {
-    interface Done { void finish(JSONArray results, JSONObject ui, String jpeg); }
+public final class PhoneOperator {
+    public interface Done { void finish(JSONArray results, JSONObject ui, String jpeg); }
 
     private static final int MAX_ELEMENTS = 300;
     private final AccessibilityService service;
@@ -42,14 +42,14 @@ final class PhoneOperator {
     private Done done;
     private final JSONArray results = new JSONArray();
 
-    PhoneOperator(AccessibilityService service, Handler main, java.util.function.BooleanSupplier allowed) {
+    public PhoneOperator(AccessibilityService service, Handler main, java.util.function.BooleanSupplier allowed) {
         this.allowed = allowed;
         this.service = service;
         this.main = main;
         screen = ((WindowManager) service.getSystemService(Context.WINDOW_SERVICE)).getMaximumWindowMetrics().getBounds();
     }
 
-    void run(JSONArray steps, boolean image, Done done) {
+    public void run(JSONArray steps, boolean image, Done done) {
         this.steps = steps == null ? new JSONArray() : steps;
         this.image = image;
         this.done = done;

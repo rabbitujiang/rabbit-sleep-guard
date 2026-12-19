@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Shared with 兔酱帮手 (same signing key); lets 兔酱 bind its HandsService. -->
+    <permission
+        android:name="com.rabbit.sleepguard.permission.HANDS"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.rabbit.sleepguard.permission.HANDS" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
     <uses-permission android:name="com.vivo.familycare.local.timemanagerprovider.ACCESS" />
@@ -13,6 +18,7 @@
 
     <queries>
         <package android:name="com.vivo.familycare.local" />
+        <package android:name="com.rabbit.sleepguard.hands" />
         <provider android:authorities="com.vivo.familycare.local.TimeManagerAppProvider" />
         <intent>
             <action android:name="android.intent.action.MAIN" />

@@ -85,8 +85,8 @@ public final class ProjectionService extends Service {
             PendingIntent stop = PendingIntent.getService(this, NOTE,
                     new Intent(this, ProjectionService.class).setAction(STOP),
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-            GuardNotification.foreground(this, NOTE, "系统屏幕共享中 · 仅限看图",
-                    "伴侣可按需看一张屏幕 · 熄屏结束", ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION, stop);
+            GuardNotification.foreground(this, NOTE, "系统屏幕共享中",
+                    "伴侣可按需看屏幕；开了兔酱帮手还能帮你点 · 熄屏结束", ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION, stop);
             projection = getSystemService(MediaProjectionManager.class)
                     .getMediaProjection(Activity.RESULT_OK, grant);
             projection.registerCallback(callback, main);
@@ -104,6 +104,7 @@ public final class ProjectionService extends Service {
             registered = true;
             active = this;
             prefs.setScreenSharing(false); // The legacy control path must not inherit this grant.
+            HandsLink.connect(this);
             controller = new ScreenShareController(this, prefs);
         } catch (RuntimeException e) {
             Toast.makeText(this, "系统共享未能启动，请重新授权", Toast.LENGTH_LONG).show();

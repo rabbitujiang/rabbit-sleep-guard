@@ -50,7 +50,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle -p android :app:assembleRelease
+        run: gradle -p android :app:assembleRelease :hands:assembleRelease
       - name: Give APK a versioned filename
         id: package
         shell: bash
@@ -61,6 +61,9 @@ jobs:
           test -n "$version_code"
           mkdir -p dist
           cp android/app/build/outputs/apk/release/app-release.apk "dist/rabbit-sleep-guard-v${version}.apk"
+          hands_version="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' android/hands/build.gradle.kts | head -n 1)"
+          cp android/hands/build/outputs/apk/release/hands-release.apk "dist/rabbit-hands-v${hands_version}.apk"
+          echo "hands_version=$hands_version" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
       - name: Verify package, version, and fixed signature
@@ -85,9 +88,16 @@ jobs:
           test -n "$actual_digest"
           printf 'APK certificate SHA-256: %s\n' "$actual_digest"
           test "$actual_digest" = "$expected_digest"
+          hands="dist/rabbit-hands-v${{ steps.package.outputs.hands_version }}.apk"
+          "$build_tools/apksigner" verify "$hands"
+          "$build_tools/aapt" dump badging "$hands" | head -n 1 | grep -F "package: name='com.rabbit.sleepguard.hands'"
+          hands_digest="$("$build_tools/apksigner" verify --print-certs "$hands" 2>&1 | awk -F': ' 'tolower($0) ~ /certificate sha-256 digest/ {print $NF; exit}' | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+          test "$hands_digest" = "$expected_digest"
       - name: Upload installable APK
         uses: actions/upload-artifact@v7
         with:
           name: rabbit-sleep-guard-v${{ steps.package.outputs.version }}
-          path: dist/rabbit-sleep-guard-v${{ steps.package.outputs.version }}.apk
+          path: |
+            dist/rabbit-sleep-guard-v${{ steps.package.outputs.version }}.apk
+            dist/rabbit-hands-v${{ steps.package.outputs.hands_version }}.apk
           if-no-files-found: error
