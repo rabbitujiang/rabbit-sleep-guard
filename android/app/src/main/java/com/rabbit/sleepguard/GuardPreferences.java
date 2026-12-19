@@ -146,6 +146,9 @@ public final class GuardPreferences {
         preferences.edit().putBoolean("screen_share_enabled", enabled).apply();
     }
 
+    public boolean shizukuGuard() { return preferences.getBoolean("shizuku_guard_enabled", false); }
+    public void setShizukuGuard(boolean enabled) { preferences.edit().putBoolean("shizuku_guard_enabled", enabled).apply(); }
+
     public boolean usageSharing() { return preferences.getBoolean("usage_share_enabled", true); }
     public void setUsageSharing(boolean enabled) { preferences.edit().putBoolean("usage_share_enabled", enabled).apply(); }
     public String usageSyncMessage() { return preferences.getString("usage_sync_message", "等待首次同步"); }

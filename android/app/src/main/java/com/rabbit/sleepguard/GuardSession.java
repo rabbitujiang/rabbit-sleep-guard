@@ -403,14 +403,14 @@ final class GuardSession extends android.content.ContextWrapper {
         }
     }
 
-    private String stageLabel(String stage) {
+    static String stageLabel(String stage) {
         if ("first_warning".equals(stage)) return "FIRST WARNING · 第一次提醒";
         if ("locked".equals(stage)) return "LOCKED · 第二次警告";
         if ("refused_sleep".equals(stage)) return "REFUSED SLEEP · 第三次及以后";
         return "SLEEP GUARD · 守卫中";
     }
 
-    private String messageFor(String appName, int attempts, String stage, boolean unlocksRevoked) {
+    static String messageFor(String appName, int attempts, String stage, boolean unlocksRevoked) {
         if (unlocksRevoked) {
             return "第三次了。今晚的临时解锁资格已经取消。\n“" + appName + "”先放下，乖乖回去睡觉。";
         }
@@ -423,7 +423,7 @@ final class GuardSession extends android.content.ContextWrapper {
         return "第一次。晚安说过了，就不许偷偷跑回来。\n“" + appName + "”先放下。";
     }
 
-    private String stageFor(int attempts) {
+    static String stageFor(int attempts) {
         if (attempts <= 1) return "first_warning";
         if (attempts == 2) return "locked";
         return "refused_sleep";

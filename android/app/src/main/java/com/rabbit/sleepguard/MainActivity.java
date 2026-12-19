@@ -66,12 +66,26 @@ public final class MainActivity extends Activity {
     private TextView guardDetail;
     private TextView serviceDetail;
     private Button diagnose;
+    private TextView shizukuDetail;
+    private Switch shizukuSwitch;
+    private final rikka.shizuku.Shizuku.OnRequestPermissionResultListener shizukuPermission =
+            (requestCode, result) -> runOnUiThread(() -> {
+                if (requestCode != 2104) return;
+                if (result == PackageManager.PERMISSION_GRANTED) {
+                    ShizukuGuardService.start(this);
+                    toast("Shizuku 守卫已开启");
+                } else {
+                    if (shizukuSwitch != null) shizukuSwitch.setChecked(false);
+                    toast("没有拿到 Shizuku 授权");
+                }
+            });
     private boolean guardActive;
     private final android.os.Handler healthUi = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable updateService = new Runnable() {
         @Override public void run() {
             renderService();
             diagnose.setText(GuardProbe.label());
+            renderShizuku();
             healthUi.postDelayed(this, 1500L);
         }
     };
@@ -91,6 +105,15 @@ public final class MainActivity extends Activity {
         styleSystemBars();
         setContentView(buildContent());
         refreshStatus();
+        try { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermission); }
+        catch (Throwable ignored) {}
+    }
+
+    @Override
+    protected void onDestroy() {
+        try { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermission); }
+        catch (Throwable ignored) {}
+        super.onDestroy();
     }
 
     @Override
@@ -108,6 +131,10 @@ public final class MainActivity extends Activity {
         healthUi.removeCallbacks(updateService);
         updateService.run();
         UsageSync.schedule(this, true);
+        if (preferences.shizukuGuard() && !ShizukuGuardService.running) {
+            try { ShizukuGuardService.start(this); }
+            catch (RuntimeException error) { CrashLog.caught(this, "shizukuStart", error); }
+        }
     }
 
     @Override
@@ -276,6 +303,22 @@ public final class MainActivity extends Activity {
                 new int[]{Color.argb(110, 128, 236, 213), Color.argb(75, 117, 128, 158)}));
         orbSwitch.setOnCheckedChangeListener((button, checked) -> preferences.setOrbEnabled(checked));
         permissions.addView(orbSwitch, topMargin(10));
+
+        shizukuSwitch = new Switch(this);
+        shizukuSwitch.setText("Shizuku 守卫（无障碍被系统踢掉时用：到点直接关掉受限应用）");
+        shizukuSwitch.setTextColor(INK);
+        shizukuSwitch.setTextSize(15f);
+        shizukuSwitch.setChecked(preferences.shizukuGuard());
+        shizukuSwitch.setThumbTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{MINT, Color.rgb(117, 128, 158)}));
+        shizukuSwitch.setTrackTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{Color.argb(110, 128, 236, 213), Color.argb(75, 117, 128, 158)}));
+        shizukuSwitch.setOnCheckedChangeListener((button, checked) -> toggleShizuku(checked));
+        permissions.addView(shizukuSwitch, topMargin(10));
+        shizukuDetail = text("", 12, MUTED);
+        permissions.addView(shizukuDetail, topMargin(4));
 
         Button admin = button("允许设备管理锁屏", false);
         admin.setOnClickListener(view -> requestDeviceAdmin());
@@ -508,6 +551,41 @@ public final class MainActivity extends Activity {
             }
         });
         if (start) api.start(callback); else api.stop(callback);
+    }
+
+    private void toggleShizuku(boolean enabled) {
+        if (!enabled) {
+            ShizukuGuardService.stop(this);
+            renderShizuku();
+            return;
+        }
+        if (!ShizukuShell.running()) {
+            toast("先打开 Shizuku 并启动它，再回来打开这个开关");
+            shizukuSwitch.setChecked(false);
+            return;
+        }
+        if (!ShizukuShell.granted()) {
+            try {
+                rikka.shizuku.Shizuku.requestPermission(2104);
+            } catch (Throwable error) {
+                toast("Shizuku 版本太旧或不可用");
+                shizukuSwitch.setChecked(false);
+            }
+            return;
+        }
+        ShizukuGuardService.start(this);
+        renderShizuku();
+    }
+
+    private void renderShizuku() {
+        if (shizukuDetail == null) return;
+        if (!preferences.shizukuGuard()) {
+            shizukuDetail.setText("未开启 · " + ShizukuShell.state());
+        } else {
+            shizukuDetail.setText((ShizukuGuardService.running ? "守卫服务运行中" : "守卫服务未运行")
+                    + " · Shizuku " + ShizukuShell.state()
+                    + (UsageSync.hasAccess(this) ? "" : " · 缺使用情况访问权限"));
+        }
     }
 
     // User action only; independent of accessibility, guard state and network.

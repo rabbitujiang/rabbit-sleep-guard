@@ -5,6 +5,8 @@
     <uses-permission android:name="com.vivo.familycare.local.timemanagerprovider.ACCESS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <queries>
         <package android:name="com.vivo.familycare.local" />
@@ -33,6 +35,32 @@
         </activity>
 
         <activity android:name=".UsageActivity" android:exported="false" />
+
+        <!-- Opened by the Shizuku shell (am start), so it must be exported. -->
+        <activity
+            android:name=".ShizukuGuardActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:showWhenLocked="true"
+            android:taskAffinity="com.rabbit.sleepguard.guard" />
+
+        <service
+            android:name=".ShizukuGuardService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Sleep guard chosen by the user: watches the foreground app and closes apps the user blocked for the night." />
+        </service>
+
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
         <!-- Same process, no public binder and no independently started service. -->
         <service android:name=".GuardRuntimeService" android:exported="false" />

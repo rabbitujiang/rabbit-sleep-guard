@@ -103,12 +103,16 @@ public final class GuardApiClient {
     }
 
     public void blocked(String appName, String packageName, Callback callback) {
+        blocked(appName, packageName, "android_accessibility", callback);
+    }
+
+    public void blocked(String appName, String packageName, String source, Callback callback) {
         JSONObject body = new JSONObject();
         try {
             body.put("event", "blocked_app_opened");
             body.put("app_name", appName);
             body.put("package_name", packageName);
-            body.put("source", "android_accessibility");
+            body.put("source", source);
             body.put("request_id", java.util.UUID.randomUUID().toString());
         } catch (Exception ignored) {
         }
