@@ -84,6 +84,10 @@ public final class GuardApiClient {
         request("POST", "/api/device/report", snapshot.toJson(), callback);
     }
 
+    public void crash(JSONObject body, Callback callback) {
+        request("POST", "/api/device/crash", body, callback);
+    }
+
     public void start(Callback callback) {
         event("sleep_guard_started", null, callback);
     }

@@ -1,6 +1,8 @@
 import { AppUsageService } from './app-usage.mjs';
 import { ScreenShareService } from './screen-share.mjs';
 import { createServer } from "node:http";
+import { appendFile } from "node:fs/promises";
+import { join } from "node:path";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.mjs";
@@ -47,6 +49,14 @@ export async function createSleepGuardServer(config) {
           catch { return json(response, 400, {ok:false,error:"invalid_usage_body"}); }
           const result = await appUsage.report(payload);
           return json(response, result.ok ? 200 : 422, result);
+        }
+        if (request.method === "POST" && url.pathname === "/api/device/crash") {
+          let payload;
+          try { payload = JSON.parse(await readBody(request, 64 * 1024)); }
+          catch { return json(response, 400, { ok: false, error: "invalid_crash_body" }); }
+          const entry = { received_at: new Date().toISOString(), version: String(payload.version || "").slice(0, 40), text: String(payload.text || "").slice(0, 40000) };
+          await appendFile(join(config.dataDir, "crashes.jsonl"), JSON.stringify(entry) + "\n", { mode: 0o600 });
+          return json(response, 200, { ok: true });
         }
         if (request.method === "POST" && url.pathname === "/api/device/screen/poll") {
           return json(response, 200, screenShare.poll(await readJson(request)));

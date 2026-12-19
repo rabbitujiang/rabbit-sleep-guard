@@ -135,18 +135,32 @@ public final class GuardAccessibilityService extends AccessibilityService {
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
+        CrashLog.install(this);
         preferences = new GuardPreferences(this);
         api = new GuardApiClient(preferences);
+        CrashLog.reportPending(this, api);
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         GuardNotification.createChannels(this);
-        if (screenShare != null) screenShare.close();
-        screenShare = new ScreenShareController(this, preferences);
-        registerStatusReceiver();
-        registerNetworkCallback();
-        if (orb != null) orb.stop();
-        orb = new OrbController(this, windowManager, preferences, api);
-        orb.start();
-        restoreGuardPage();
+        // Extras below are guarded one by one: if any of them throws, the phone would
+        // otherwise switch the whole accessibility service off and the guard dies with it.
+        try {
+            if (screenShare != null) screenShare.close();
+            screenShare = new ScreenShareController(this, preferences);
+        } catch (Throwable error) {
+            screenShare = null;
+            CrashLog.caught(this, "screenShare", error);
+        }
+        try { registerStatusReceiver(); } catch (Throwable error) { CrashLog.caught(this, "statusReceiver", error); }
+        try { registerNetworkCallback(); } catch (Throwable error) { CrashLog.caught(this, "networkCallback", error); }
+        try {
+            if (orb != null) orb.stop();
+            orb = new OrbController(this, windowManager, preferences, api);
+            orb.start();
+        } catch (Throwable error) {
+            orb = null;
+            CrashLog.caught(this, "orb", error);
+        }
+        try { restoreGuardPage(); } catch (Throwable error) { CrashLog.caught(this, "restoreGuardPage", error); }
         main.removeCallbacks(heartbeat);
         main.post(heartbeat);
         main.removeCallbacks(usageHeartbeat);

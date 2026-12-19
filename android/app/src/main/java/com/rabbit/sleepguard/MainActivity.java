@@ -72,6 +72,8 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         preferences = new GuardPreferences(this);
         api = new GuardApiClient(preferences);
+        CrashLog.install(this);
+        CrashLog.reportPending(this, api);
         GuardNotification.createChannels(this);
         requestNotificationPermission();
         styleSystemBars();
