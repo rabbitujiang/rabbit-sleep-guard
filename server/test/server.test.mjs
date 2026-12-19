@@ -281,3 +281,25 @@ test("OAuth DCR and PKCE authorize an official-client MCP session", async () => 
     await close(context.server);
   }
 });
+
+test("accessibility probe requires device auth, validates flags, stores only the newest lifecycle snapshot", async () => {
+  const {readFile} = await import("node:fs/promises");
+  const c = await fixture();
+  const post = (b, auth=true) => fetch(c.url + "/api/device/guard-probe", {
+    method:"POST", headers:auth ? {authorization:"Bearer " + c.config.androidDeviceToken} : {},
+    body:JSON.stringify(b)
+  });
+  try {
+    const initial={start:Date.now(),seq:1,done:false,rows:[[0,"start",1,1,1,-1]]};
+    assert.equal((await post(initial,false)).status,401);
+    assert.equal((await post({...initial,rows:[[0,"other",1,1,1,-1]]})).status,422);
+    assert.equal((await post({...initial,rows:[[0,"start",2,1,1,-1]]})).status,422);
+    assert.equal((await post(initial)).status,200);
+    const last={...initial,seq:3,done:true,rows:[...initial.rows,[3040,"unbind",0,0,0,-1],[60005,"end",0,0,0,-1]]};
+    assert.deepEqual(await (await post({...last,other:"not stored"})).json(),{ok:true});
+    await post(initial);
+    const saved=JSON.parse(await readFile(join(c.config.dataDir,"guard-probe.json"),"utf8"));
+    delete saved.received;
+    assert.deepEqual(saved,last);
+  } finally { await close(c.server); }
+});

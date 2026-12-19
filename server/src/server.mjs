@@ -1,3 +1,4 @@
+import { saveProbe } from "./guard-probe.mjs";
 import { AppUsageService } from './app-usage.mjs';
 import { ScreenShareService } from './screen-share.mjs';
 import { createServer } from "node:http";
@@ -49,6 +50,13 @@ export async function createSleepGuardServer(config) {
           catch { return json(response, 400, {ok:false,error:"invalid_usage_body"}); }
           const result = await appUsage.report(payload);
           return json(response, result.ok ? 200 : 422, result);
+        }
+        if (request.method === "POST" && url.pathname === "/api/device/guard-probe") {
+          let payload;
+          try { payload = JSON.parse(await readBody(request, 12 * 1024)); }
+          catch { return json(response, 400, {ok:false}); }
+          const ok = await saveProbe(store, payload);
+          return json(response, ok ? 200 : 422, {ok});
         }
         if (request.method === "POST" && url.pathname === "/api/device/crash") {
           let payload;
