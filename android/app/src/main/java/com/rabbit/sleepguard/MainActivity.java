@@ -66,14 +66,11 @@ public final class MainActivity extends Activity {
     private TextView guardStatus;
     private TextView guardDetail;
     private TextView serviceDetail;
-    private Button diagnose;
     private static final int CONSENT = 2112;
     private Button overlayPermission;
     private TextView orbDetail;
     private Button projectionButton;
     private TextView projectionDetail;
-    private Switch legacySharing;
-    private boolean updatingSharing;
     private TextView shizukuDetail;
     private Switch shizukuSwitch;
     private TextView handsDetail;
@@ -93,7 +90,6 @@ public final class MainActivity extends Activity {
     private final Runnable updateService = new Runnable() {
         @Override public void run() {
             renderService();
-            diagnose.setText(GuardProbe.label());
             renderShizuku();
             renderCompanions();
             renderHands();
@@ -109,7 +105,6 @@ public final class MainActivity extends Activity {
         preferences = new GuardPreferences(this);
         api = new GuardApiClient(preferences);
         CrashLog.install(this);
-        GuardProbe.init(this);
         CrashLog.reportPending(this, api);
         GuardNotification.createChannels(this);
         requestNotificationPermission();
@@ -137,7 +132,6 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        GuardProbe.visible(true);
         FloatingRabbitService.sync(this, preferences);
         HandsLink.connect(this);
         ShizukuShell.connect(this);
@@ -154,7 +148,6 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         healthUi.removeCallbacks(updateService);
-        GuardProbe.visible(false);
         super.onPause();
     }
 
@@ -254,7 +247,7 @@ public final class MainActivity extends Activity {
         usage.setOnClickListener(view -> startActivity(new Intent(this, UsageActivity.class)));
         root.addView(usage, topMargin(14));
 
-        TextView map = text("下面四样各管各的，互不影响，哪样想用开哪样。都不需要兔酱自己的无障碍。", 13, MUTED);
+        TextView map = text("兔酱本体不申请无障碍。仅在需要帮手代操作时，才需要开启「兔酱帮手」的无障碍服务。", 13, MUTED);
         root.addView(map, topMargin(22));
 
         // ① Guard via Shizuku
@@ -294,7 +287,7 @@ public final class MainActivity extends Activity {
         LinearLayout handsCard = card(false);
         handsDetail = text("", 14, MINT);
         handsCard.addView(handsDetail);
-        handsCard.addView(text("请在系统中开启「兔酱帮手」，不是「兔酱」。需要先开 ② 看屏幕才能代操作。Shizuku 备用模式不支持中文输入。", 13, MUTED), topMargin(6));
+        handsCard.addView(text("请在系统无障碍设置中开启「兔酱帮手」。需要先开 ② 看屏幕才能代操作。Shizuku 备用模式不支持中文输入。", 13, MUTED), topMargin(6));
         Button handsEnable = button("打开帮手 · 查看连接记录", true);
         handsEnable.setOnClickListener(v -> {
             try {
@@ -354,56 +347,6 @@ public final class MainActivity extends Activity {
         save.setOnClickListener(view -> saveAndTest());
         connectionCard.addView(save, topMargin(12));
         root.addView(connectionCard, topMargin(10));
-
-        // Legacy: 兔酱's own accessibility service, folded away.
-        Button legacyToggle = button("旧模式（兔酱自己的无障碍）· 展开", false);
-        LinearLayout legacyCard = card(false);
-        legacyCard.setVisibility(View.GONE);
-        legacyToggle.setOnClickListener(v -> {
-            boolean show = legacyCard.getVisibility() != View.VISIBLE;
-            legacyCard.setVisibility(show ? View.VISIBLE : View.GONE);
-            legacyToggle.setText(show ? "旧模式（兔酱自己的无障碍）· 收起" : "旧模式（兔酱自己的无障碍）· 展开");
-        });
-        root.addView(legacyToggle, topMargin(24));
-        legacyCard.addView(text("这是 0.8 以前的老办法：守卫、看屏幕、代操作全靠兔酱自己的无障碍。vivo 新版 i管家会把它删掉，这台手机上用上面 ①②③ 就够了，这里不用管。", 13, MUTED));
-        Button accessibility = button("无障碍设置", false);
-        accessibility.setOnClickListener(view -> {
-            GuardHealth.record(this, "打开无障碍设置", GuardHealth.connected());
-            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-        });
-        legacyCard.addView(accessibility, topMargin(12));
-        legacySharing = toggle("旧模式 · 无障碍看屏幕和代操作", preferences.screenSharing());
-        legacySharing.setOnCheckedChangeListener((v, checked) -> {
-            if (updatingSharing) return;
-            if (!checked) {
-                preferences.setScreenSharing(false);
-                GuardNotification.screenSharing(this, false);
-                return;
-            }
-            renderCompanions();
-            if (ProjectionService.running()) return;
-            new android.app.AlertDialog.Builder(this)
-                    .setTitle("开启无障碍共享和代操作？")
-                    .setMessage("亮屏解锁时，已连接的伴侣可以按需截图、读取界面、点击、滑动和输入。使用时会提示，关闭此开关可停止。")
-                    .setPositiveButton("开启旧模式", (dialog, which) -> {
-                        if (!ProjectionService.running()) preferences.setScreenSharing(true);
-                        renderCompanions();
-                    }).setNegativeButton("取消", null).show();
-        });
-        legacyCard.addView(legacySharing, topMargin(12));
-        diagnose = button(GuardProbe.label(), false);
-        diagnose.setOnClickListener(v -> {
-            if (!preferences.configured()) { toast("请先保存服务器连接"); return; }
-            if (!GuardProbe.begin()) { toast(GuardProbe.label()); return; }
-            diagnose.setText(GuardProbe.label());
-            if (!GuardHealth.connected()) {
-                toast("如开关已关，只打开一次即可");
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-            } else toast("现在切到其他应用，诊断会自动结束");
-        });
-        legacyCard.addView(diagnose, topMargin(12));
-        legacyCard.addView(text("诊断会把兔酱自己的无障碍开关、连接、浮窗和进程状态发给服务器，不含屏幕内容。", 12, MUTED), topMargin(6));
-        root.addView(legacyCard, topMargin(8));
 
         TextView footer = text("状态变化时上报 · 30 分钟轻量心跳 · 离线时沿用最近一次有效守卫状态\n兔酱睡眠守卫 v" + BuildConfig.VERSION_NAME, 12, SUBTLE);
         footer.setGravity(Gravity.CENTER);
@@ -540,8 +483,8 @@ public final class MainActivity extends Activity {
     }
 
     private boolean canGuard() {
-        return GuardHealth.ready() || (preferences.shizukuGuard() && ShizukuGuardService.running
-                && ShizukuShell.ready() && UsageSync.hasAccess(this) && preferences.configured());
+        return preferences.shizukuGuard() && ShizukuGuardService.running
+                && ShizukuShell.ready() && UsageSync.hasAccess(this) && preferences.configured();
     }
 
     private void renderService() {
@@ -549,8 +492,9 @@ public final class MainActivity extends Activity {
         guardStatus.setText(!guardActive ? "未开启" : live ? "守卫中" : "待连接");
         guardStatus.setBackground(chipDrawable(guardActive && live));
         serviceDetail.setTextColor(live ? MINT : Color.rgb(255, 197, 143));
-        serviceDetail.setText(live && !GuardHealth.ready() ? "Shizuku 守卫就绪 · 不需要无障碍"
-                : GuardHealth.status(this) + (live ? "" : " · 暂不能自动拦截\n" + GuardHealth.events(this)));
+        serviceDetail.setText(live ? "Shizuku 守卫就绪 · 不需要无障碍"
+                : !preferences.shizukuGuard() ? "Shizuku 守卫未开启"
+                : "暂不能自动拦截 · 请查看下方 ① 睡眠守卫的连接状态");
     }
 
     private void renderRemote(GuardApiClient.Result result) {
@@ -607,17 +551,13 @@ public final class MainActivity extends Activity {
         overlayPermission.setText(allowed ? "管理悬浮窗权限" : "允许悬浮窗");
         orbDetail.setText(!preferences.orbEnabled() ? "悬浮兔子已关闭"
                 : !preferences.configured() ? "请先保存服务器连接"
-                : OrbController.showing() ? (OrbController.independent() ? "独立悬浮兔子已显示" : "无障碍悬浮兔子已显示")
+                : OrbController.showing() ? "独立悬浮兔子已显示"
                 : !allowed ? "点下方按钮，允许兔酱显示在其他应用上层" : "已获悬浮窗权限 · 暂未显示");
         boolean active = ProjectionService.running();
         projectionButton.setText(active ? "停止系统共享" : "开始系统共享");
         projectionButton.setEnabled(Build.VERSION.SDK_INT >= 30);
         projectionDetail.setText(Build.VERSION.SDK_INT < 30 ? "看屏幕需要 Android 11 或以上"
                 : active ? "共享中 · 伴侣可以看了" : "没开 · 点上面按钮开始");
-        updatingSharing = true;
-        legacySharing.setChecked(preferences.screenSharing());
-        legacySharing.setEnabled(!active && Build.VERSION.SDK_INT >= 30);
-        updatingSharing = false;
     }
 
     private void toggleProjection() {

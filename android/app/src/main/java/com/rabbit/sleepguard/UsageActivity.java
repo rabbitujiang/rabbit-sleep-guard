@@ -69,7 +69,7 @@ public final class UsageActivity extends Activity {
             prefs.setUsageSharing(enabled); syncUsage();
         });
         root.addView(sharing, margin(16));
-        root.addView(text("同步应用名称、原始时长及设备型号、系统版本和统计接口诊断，不传页面内容；无障碍服务运行时约每五分钟更新。关闭会在联网后清除服务器上的统计。", 13, MUTED), margin(8));
+        root.addView(text("同步应用名称、原始时长及设备型号、系统版本和统计接口诊断，不传页面内容。关闭会在联网后清除服务器上的统计。", 13, MUTED), margin(8));
         syncStatus = text(prefs.usageSyncMessage(), 13, MINT);
         root.addView(syncStatus, margin(8));
         Button sync = button("立即同步给伴侣");
