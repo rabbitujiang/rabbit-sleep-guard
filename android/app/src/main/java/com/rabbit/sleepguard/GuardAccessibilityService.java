@@ -46,6 +46,7 @@ public final class GuardAccessibilityService extends AccessibilityService {
     private boolean screenLockRequestedByUser = false;
     private boolean statusReceiverRegistered = false;
     private boolean networkCallbackRegistered = false;
+    private boolean bound;
     private boolean reportInFlight = false;
     private boolean reportPending = false;
     private DeviceStatusReader.Snapshot lastReportedStatus;
@@ -106,7 +107,7 @@ public final class GuardAccessibilityService extends AccessibilityService {
     }
 
     private void reportAndRefreshGuard(boolean force) {
-        if (api == null || preferences == null || !preferences.configured()) return;
+        if (!bound || api == null || preferences == null || !preferences.configured()) return;
         UsageSync.schedule(this, false);
         DeviceStatusReader.Snapshot snapshot = DeviceStatusReader.read(this);
         if (!force && snapshot.hasSameStatus(lastReportedStatus)) return;
@@ -116,6 +117,7 @@ public final class GuardAccessibilityService extends AccessibilityService {
         }
         reportInFlight = true;
         api.reportDeviceStatus(snapshot, result -> main.post(() -> {
+            if (!bound) return;
             reportInFlight = false;
             if (result.requestOk) lastReportedStatus = snapshot;
             if (result.requestOk && result.active) {
@@ -136,19 +138,25 @@ public final class GuardAccessibilityService extends AccessibilityService {
     public void onCreate() {
         super.onCreate();
         CrashLog.install(this);
+        GuardProbe.init(this);
         GuardHealth.record(this, "服务已创建", false);
+        GuardProbe.event("create");
     }
 
     @Override
     public boolean onUnbind(Intent intent) {
+        bound = false;
         GuardHealth.record(this, "系统已解绑", false);
+        GuardProbe.event("unbind");
         return super.onUnbind(intent);
     }
 
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
+        bound = true;
         GuardHealth.record(this, "收到连接回调", true);
+        GuardProbe.event("bind");
         preferences = new GuardPreferences(this);
         api = new GuardApiClient(preferences);
         CrashLog.reportPending(this, api);
@@ -182,7 +190,7 @@ public final class GuardAccessibilityService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (event == null || event.getPackageName() == null || preferences == null) return;
+        if (!bound || event == null || event.getPackageName() == null || preferences == null) return;
         int type = event.getEventType();
         if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && type != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return;
 
@@ -200,6 +208,7 @@ public final class GuardAccessibilityService extends AccessibilityService {
         String appName = appLabel(packageName);
         if (preferences.cachedActive()) showPendingOverlay(appName);
         api.blocked(appName, packageName, result -> main.post(() -> {
+            if (!bound) return;
             if (result.requestOk && result.active && !result.ignored) {
                 showGuardOverlay(appName, result.attempts, result.stage, result.unlocksRevoked);
                 GuardNotification.showActive(this, result.attempts);
@@ -246,6 +255,7 @@ public final class GuardAccessibilityService extends AccessibilityService {
         button.setEnabled(false);
         button.setText("正在留下申请记录…");
         api.requestTemporaryUnlock(appName, result -> main.post(() -> {
+            if (!bound) return;
             if (!result.requestOk) {
                 button.setEnabled(true);
                 button.setText("申请暂未同步，点此重试");
@@ -443,6 +453,7 @@ public final class GuardAccessibilityService extends AccessibilityService {
     }
 
     private void restoreGuardPage() {
+        if (!bound) return;
         if (preferences == null || overlay != null) return;
         if (!preferences.cachedActive() || !preferences.guardPageVisible()) return;
         int attempts = Math.max(1, preferences.attempts());
@@ -503,7 +514,9 @@ public final class GuardAccessibilityService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        bound = false;
         GuardHealth.record(this, "服务已停止", false);
+        GuardProbe.event("destroy");
         if (screenShare != null) screenShare.close();
         if (orb != null) orb.stop();
         orb = null;

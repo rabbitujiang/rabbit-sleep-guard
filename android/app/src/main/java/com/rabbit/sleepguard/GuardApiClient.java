@@ -84,6 +84,12 @@ public final class GuardApiClient {
         request("POST", "/api/device/report", snapshot.toJson(), callback);
     }
 
+    private static final ExecutorService PROBE_NETWORK = Executors.newSingleThreadExecutor();
+
+    void probe(JSONObject body, Callback callback) {
+        PROBE_NETWORK.execute(() -> callback.complete(execute("POST", "/api/device/guard-probe", body)));
+    }
+
     public void crash(JSONObject body, Callback callback) {
         request("POST", "/api/device/crash", body, callback);
     }
@@ -182,7 +188,7 @@ public final class GuardApiClient {
             boolean ignored = json.optBoolean("ignored", false);
             JSONObject deviceJson = json.optJSONObject("device_status");
             DeviceStatus deviceStatus = deviceJson == null ? null : new DeviceStatus(deviceJson);
-            if (ok) preferences.updateState(active, attempts, unlockRequestCount, unlocksRevoked, endsAt);
+            if (ok && json.has("active")) preferences.updateState(active, attempts, unlockRequestCount, unlocksRevoked, endsAt);
             if (ok && "POST".equals(method) && "/api/device/report".equals(path)) preferences.markDeviceReported();
             return new Result(ok, active, ignored, attempts, unlockRequestCount, unlocksRevoked,
                     stage, endsAt, ok ? "" : json.optString("error", "HTTP " + code), deviceStatus);

@@ -65,11 +65,13 @@ public final class MainActivity extends Activity {
     private TextView guardStatus;
     private TextView guardDetail;
     private TextView serviceDetail;
+    private Button diagnose;
     private boolean guardActive;
     private final android.os.Handler healthUi = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable updateService = new Runnable() {
         @Override public void run() {
             renderService();
+            diagnose.setText(GuardProbe.label());
             healthUi.postDelayed(this, 1500L);
         }
     };
@@ -82,6 +84,7 @@ public final class MainActivity extends Activity {
         preferences = new GuardPreferences(this);
         api = new GuardApiClient(preferences);
         CrashLog.install(this);
+        GuardProbe.init(this);
         CrashLog.reportPending(this, api);
         GuardNotification.createChannels(this);
         requestNotificationPermission();
@@ -100,6 +103,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        GuardProbe.visible(true);
         if (guardStatus != null) refreshStatus();
         healthUi.removeCallbacks(updateService);
         updateService.run();
@@ -109,6 +113,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         healthUi.removeCallbacks(updateService);
+        GuardProbe.visible(false);
         super.onPause();
     }
 
@@ -202,6 +207,18 @@ public final class MainActivity extends Activity {
         Button manualLock = button("立即锁屏", false);
         manualLock.setOnClickListener(view -> lockNow());
         guardCard.addView(manualLock, topMargin(8));
+        diagnose = button(GuardProbe.label(), false);
+        diagnose.setOnClickListener(v -> {
+            if (!preferences.configured()) { toast("请先保存服务器连接"); return; }
+            if (!GuardProbe.begin()) { toast(GuardProbe.label()); return; }
+            diagnose.setText(GuardProbe.label());
+            if (!GuardHealth.connected()) {
+                toast("如开关已关，只打开一次即可");
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            } else toast("现在切到其他应用，诊断会自动结束");
+        });
+        guardCard.addView(diagnose, topMargin(8));
+        guardCard.addView(text("点按后向已配置的服务器发送本应用的无障碍开关、连接、浮窗和进程状态，不含屏幕内容。", 12, MUTED), topMargin(6));
         root.addView(guardCard, topMargin(14));
 
         Button usage = button("查看应用使用时长", false);

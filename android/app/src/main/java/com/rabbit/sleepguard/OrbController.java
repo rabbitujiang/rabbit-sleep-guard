@@ -201,7 +201,9 @@ public final class OrbController {
         try {
             windowManager.addView(root, params);
             attached = true;
+            GuardProbe.event("orb_on");
         } catch (RuntimeException ignored) {
+            GuardProbe.event("orb_error");
             attached = false;
             return;
         }
@@ -222,6 +224,7 @@ public final class OrbController {
         } catch (RuntimeException ignored) {
         }
         attached = false;
+        GuardProbe.event("orb_off");
     }
 
     private void buildViews() {
