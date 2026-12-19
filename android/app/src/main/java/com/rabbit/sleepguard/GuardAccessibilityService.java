@@ -133,9 +133,22 @@ public final class GuardAccessibilityService extends AccessibilityService {
     }
 
     @Override
+    public void onCreate() {
+        super.onCreate();
+        CrashLog.install(this);
+        GuardHealth.record(this, "服务已创建", false);
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        GuardHealth.record(this, "系统已解绑", false);
+        return super.onUnbind(intent);
+    }
+
+    @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
-        CrashLog.install(this);
+        GuardHealth.record(this, "收到连接回调", true);
         preferences = new GuardPreferences(this);
         api = new GuardApiClient(preferences);
         CrashLog.reportPending(this, api);
@@ -490,6 +503,7 @@ public final class GuardAccessibilityService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        GuardHealth.record(this, "服务已停止", false);
         if (screenShare != null) screenShare.close();
         if (orb != null) orb.stop();
         orb = null;

@@ -64,6 +64,15 @@ public final class MainActivity extends Activity {
     private TextView screenValue;
     private TextView guardStatus;
     private TextView guardDetail;
+    private TextView serviceDetail;
+    private boolean guardActive;
+    private final android.os.Handler healthUi = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable updateService = new Runnable() {
+        @Override public void run() {
+            renderService();
+            healthUi.postDelayed(this, 1500L);
+        }
+    };
     private BatteryMoonView batteryMoon;
     private final List<AppChoice> appChoices = new ArrayList<>();
 
@@ -92,7 +101,15 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (guardStatus != null) refreshStatus();
+        healthUi.removeCallbacks(updateService);
+        updateService.run();
         UsageSync.schedule(this, true);
+    }
+
+    @Override
+    protected void onPause() {
+        healthUi.removeCallbacks(updateService);
+        super.onPause();
     }
 
     private void styleSystemBars() {
@@ -170,6 +187,9 @@ public final class MainActivity extends Activity {
         guardDetail = text("正在同步守卫状态…", 14, MUTED);
         guardCard.addView(guardDetail, topMargin(12));
 
+        serviceDetail = text("", 14, MINT);
+        guardCard.addView(serviceDetail, topMargin(8));
+
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         Button start = button("今晚开始", true);
@@ -179,6 +199,9 @@ public final class MainActivity extends Activity {
         actions.addView(start, weighted());
         actions.addView(stop, weightedWithStartMargin());
         guardCard.addView(actions, topMargin(18));
+        Button manualLock = button("立即锁屏", false);
+        manualLock.setOnClickListener(view -> lockNow());
+        guardCard.addView(manualLock, topMargin(8));
         root.addView(guardCard, topMargin(14));
 
         Button usage = button("查看应用使用时长", false);
@@ -203,7 +226,10 @@ public final class MainActivity extends Activity {
         TextView permissionHint = text("无障碍服务负责识别受限应用，并在状态变化时及时上报。", 14, MUTED);
         permissions.addView(permissionHint);
         Button accessibility = button("打开无障碍设置", true);
-        accessibility.setOnClickListener(view -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        accessibility.setOnClickListener(view -> {
+            GuardHealth.record(this, "打开无障碍设置", GuardHealth.connected());
+            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        });
         permissions.addView(accessibility, topMargin(14));
 
         lockScreen = new Switch(this);
@@ -414,12 +440,18 @@ public final class MainActivity extends Activity {
 
     private void renderCachedGuard() {
         boolean active = preferences.cachedActive();
-        guardStatus.setText(active ? "守卫中" : "未开启");
-        guardStatus.setBackground(chipDrawable(active));
-        String service = accessibilityEnabled() ? "无障碍已开启" : "无障碍未开启";
-        guardDetail.setText(active
-                ? "今晚已拦截 " + preferences.attempts() + " 次 · " + service
-                : service + " · 可用下方按钮手动开启");
+        guardActive = active;
+        guardDetail.setText(active ? "今晚已拦截 " + preferences.attempts() + " 次" : "可用下方按钮手动开启");
+        renderService();
+    }
+
+    private void renderService() {
+        boolean live = GuardHealth.connected();
+        guardStatus.setText(!guardActive ? "未开启" : live ? "守卫中" : "待连接");
+        guardStatus.setBackground(chipDrawable(guardActive && live));
+        serviceDetail.setTextColor(live ? MINT : Color.rgb(255, 197, 143));
+        serviceDetail.setText(GuardHealth.status(this)
+                + (live ? "" : " · 自动拦截不可用\n" + GuardHealth.events(this)));
     }
 
     private void renderRemote(GuardApiClient.Result result) {
@@ -430,16 +462,15 @@ public final class MainActivity extends Activity {
         } else {
             updateLastReportedLabel();
         }
-        guardStatus.setText(result.active ? "守卫中" : "未开启");
-        guardStatus.setBackground(chipDrawable(result.active));
-        String service = accessibilityEnabled() ? "无障碍已开启" : "无障碍未开启";
+        guardActive = result.active;
+        renderService();
         if (result.active) {
             String end = formatEnd(result.endsAt);
             String unlock = result.unlocksRevoked ? "临时解锁已取消" : "临时解锁 " + result.unlockRequestCount + "/3";
             guardDetail.setText("已拦截 " + result.attempts + " 次 · " + unlock
-                    + (end.isEmpty() ? "" : " · " + end + "结束") + "\n" + service);
+                    + (end.isEmpty() ? "" : " · " + end + "结束"));
         } else {
-            guardDetail.setText(service + " · 可用下方按钮手动开启");
+            guardDetail.setText("可用下方按钮手动开启");
         }
     }
 
@@ -453,7 +484,8 @@ public final class MainActivity extends Activity {
         GuardApiClient.Callback callback = result -> runOnUiThread(() -> {
             if (result.requestOk) {
                 renderRemote(result);
-                toast(start ? "今晚的守卫已开启" : "守卫已结束");
+                toast(!start ? "守卫已结束" : GuardHealth.connected()
+                        ? "今晚的守卫已开启" : "守卫已登记，无障碍未连接，暂不能拦截");
             } else {
                 toast("操作失败：" + result.error);
             }
@@ -461,11 +493,22 @@ public final class MainActivity extends Activity {
         if (start) api.start(callback); else api.stop(callback);
     }
 
-    private boolean accessibilityEnabled() {
-        String enabled = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-        if (enabled == null) return false;
-        ComponentName component = new ComponentName(this, GuardAccessibilityService.class);
-        return enabled.toLowerCase(Locale.ROOT).contains(component.flattenToString().toLowerCase(Locale.ROOT));
+    // User action only; independent of accessibility, guard state and network.
+    private void lockNow() {
+        try {
+            DevicePolicyManager policy = (DevicePolicyManager) getSystemService(DEVICE_POLICY_SERVICE);
+            ComponentName admin = new ComponentName(this, GuardDeviceAdminReceiver.class);
+            if (policy == null || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_DEVICE_ADMIN)) {
+                toast("系统不支持设备管理锁屏");
+            } else if (!policy.isAdminActive(admin)) {
+                toast("授权后请再点一次立即锁屏");
+                requestDeviceAdmin();
+            } else {
+                policy.lockNow();
+            }
+        } catch (RuntimeException unavailable) {
+            toast("系统未允许锁屏，请检查设备管理锁屏权限");
+        }
     }
 
     private void requestDeviceAdmin() {
@@ -477,7 +520,7 @@ public final class MainActivity extends Activity {
         }
         Intent intent = new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN);
         intent.putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, component);
-        intent.putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, "仅在睡眠守卫拦截受限应用时锁定屏幕。");
+        intent.putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, "仅在你点击“立即锁屏”或“回去睡觉”时锁定屏幕。");
         startActivity(intent);
     }
 
