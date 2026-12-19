@@ -17,7 +17,8 @@ import org.json.JSONObject;
 
 /** Binder for 兔酱. Runs one PhoneOperator batch at a time on the main thread. */
 public final class HandsService extends Service {
-    private static final int MAX_JPEG_CHARS = 900_000;
+    // Binder strings are UTF-16. Leave headroom for parcel metadata and other transactions.
+    private static final int MAX_REPLY_CHARS = 380_000;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile long generation;
 
@@ -58,7 +59,7 @@ public final class HandsService extends Service {
             new PhoneOperator(service, MAIN, () -> generation == mine && HandsAccessibilityService.instance == service)
                     .run(steps, image, (results, ui, jpeg) -> reply(callback, results,
                             ui == null ? null : ui.toString(),
-                            jpeg != null && jpeg.length() <= MAX_JPEG_CHARS ? jpeg : null));
+                            jpeg));
         } catch (RuntimeException error) {
             reply(callback, failure("出错：" + error.getClass().getSimpleName()), null, null);
         }
@@ -71,7 +72,14 @@ public final class HandsService extends Service {
     }
 
     private static void reply(IHandsCallback callback, JSONArray results, String ui, String jpeg) {
-        try { callback.finish(results.toString(), ui, jpeg); }
+        String summary = results.toString();
+        int used = summary.length() + (ui == null ? 0 : ui.length());
+        if (jpeg != null && used + jpeg.length() > MAX_REPLY_CHARS) jpeg = null;
+        if (used > MAX_REPLY_CHARS) {
+            summary = failure("界面信息过大，请重新读屏").toString();
+            ui = null;
+        }
+        try { callback.finish(summary, ui, jpeg); }
         catch (RemoteException | RuntimeException gone) { /* 兔酱 went away; nothing to report to. */ }
     }
 

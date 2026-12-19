@@ -172,6 +172,7 @@ export function normalizeAction(a) {
 }
 
 const ROLES = { button: '按钮', input: '输入框', text: '文字', switch: '开关', check: '勾选框', image: '图片', item: '条目', tab: '标签' };
+const identifier = (value, pattern) => typeof value === 'string' && value.length <= 160 && pattern.test(value) ? value : '';
 function cleanUi(ui) {
   if (!ui || typeof ui !== 'object' || !Array.isArray(ui.elements)) return null;
   const width = Number(ui.width), height = Number(ui.height);
@@ -179,12 +180,13 @@ function cleanUi(ui) {
   const elements = ui.elements.slice(0, 300).flatMap(e => {
     const b = Array.isArray(e?.b) ? e.b.map(Number) : [];
     if (b.length !== 4 || !b.every(Number.isFinite) || b[2] <= b[0] || b[3] <= b[1]) return [];
-    return [{ role: ROLES[e.r] ? e.r : 'text', label: String(e.t ?? '').replace(/\s+/g, ' ').trim().slice(0, 80), flags: String(e.f ?? '').slice(0, 8), b }];
+    const viewId = identifier(e.view_id, /^[a-zA-Z0-9_.]+:id\/[a-zA-Z0-9_.$]+$/);
+    return [{ viewId, role: ROLES[e.r] ? e.r : 'text', label: String(e.t ?? '').replace(/\s+/g, ' ').trim().slice(0, 80), flags: String(e.f ?? '').slice(0, 8), b }];
   });
-  return { width, height, app: String(ui.app ?? '').slice(0, 60), pkg: String(ui.pkg ?? '').slice(0, 120), note: String(ui.note ?? '').slice(0, 120), elements };
+  return { width, height, windowClass: identifier(ui.window_class, /^[a-zA-Z0-9_.$]+$/), app: String(ui.app ?? '').slice(0, 60), pkg: String(ui.pkg ?? '').slice(0, 120), note: String(ui.note ?? '').slice(0, 120), elements };
 }
 const centre = (e, ui) => [(e.b[0] + e.b[2]) / 2 / ui.width, (e.b[1] + e.b[3]) / 2 / ui.height].map(v => Math.min(1, Math.max(0, v)));
-const keyOf = e => `${e.role}|${e.label}`;
+const keyOf = e => `${e.role}|${e.label}|${e.viewId}`;
 const FLAG = { c: '已勾选', s: '已选中', f: '聚焦', d: '不可点', k: '可点', l: '可长按', r: '可滚动' };
 
 function describe(memory, r, steps, now, { error, full }) {
@@ -192,16 +194,18 @@ function describe(memory, r, steps, now, { error, full }) {
   memory.refs = new Map();
   const lines = ui.elements.map((e, i) => {
     const ref = i + 1, k = keyOf(e), [x, y] = centre(e, ui);
-    memory.refs.set(ref, { x, y, label: e.label, frac: [e.b[0] / ui.width, e.b[1] / ui.height, e.b[2] / ui.width, e.b[3] / ui.height] });
+    memory.refs.set(ref, { x, y, viewId: e.viewId, label: e.label, frac: [e.b[0] / ui.width, e.b[1] / ui.height, e.b[2] / ui.width, e.b[3] / ui.height] });
     keys.add(k);
     const isNew = !fresh && !memory.keys.has(k);
     const flags = [...e.flags].map(f => FLAG[f]).filter(Boolean).join('、');
-    return { isNew, text: `${isNew ? '+' : ' '}${ref} ${ROLES[e.role]}「${e.label || '（无字）'}」${flags ? `(${flags})` : ''} @${x.toFixed(3)},${y.toFixed(3)}` };
+    const id = e.viewId ? ' · ' + e.viewId : '';
+    return { isNew, text: `${isNew ? '+' : ' '}${ref} ${ROLES[e.role]}「${e.label || '（无字）'}」${flags ? `(${flags})` : ''} @${x.toFixed(3)},${y.toFixed(3)}${id}` };
   });
   const gone = fresh ? [] : [...memory.keys].filter(k => !keys.has(k)).slice(0, 15).map(k => k.split('|')[1]).filter(Boolean);
   memory.keys = keys; memory.at = now;
   const shown = full ? lines : lines.slice(0, 120);
   const out = [`前台：${ui.app || '未知'}${ui.pkg ? ` (${ui.pkg})` : ''}　读取：${r.captured_at}　元素 ${lines.length} 个${fresh ? '' : '，+ 是比上次新出现的'}${ui.note ? `　注意：${ui.note}` : ''}`];
+  if (ui.windowClass) out.push('窗口：' + ui.windowClass);
   steps.forEach((s, i) => {
     const res = r.results[i];
     out.push(`第${i + 1}步 ${s.say}：${res ? (res.ok ? '✓' : '✗') + (res.note ? ' ' + res.note : '') : '没做（前面停了）'}`);
@@ -222,18 +226,19 @@ function toStep(a, memory, now) {
   const valid = now - memory.at < 60000;
   const ref = n => { const e = valid ? memory.refs.get(Number(n)) : null; return e ?? null; };
   const target = v => {
-    if (typeof v === 'number' || (typeof v === 'string' && /^\d+$/.test(v))) { const e = ref(v); return e ? { x: e.x, y: e.y, label: e.label, n: Number(v) } : { stale: Number(v) }; }
+    if (typeof v === 'number' || (typeof v === 'string' && /^\d+$/.test(v))) { const e = ref(v); return e ? { x: e.x, y: e.y, viewId: e.viewId, label: e.label, n: Number(v) } : { stale: Number(v) }; }
     const p = point(v); return p ? { x: p[0], y: p[1], label: `${p[0]},${p[1]}` } : null;
   };
+  const position = t => ({ x: t.x, y: t.y, ...(t.viewId ? { view_id: t.viewId } : {}) });
   const named = (t, what) => t.n ? `#${t.n}「${t.label}」` : `坐标 ${t.label}`;
-  if ('tap' in a) { const t = target(a.tap); if (!t) return { error: 'tap 要编号或 [x,y]' }; if (t.stale) return t; return { type: 'tap', x: t.x, y: t.y, say: `点 ${named(t)}` }; }
-  if ('long_press' in a) { const t = target(a.long_press); if (!t) return { error: 'long_press 要编号或 [x,y]' }; if (t.stale) return t; return { type: 'long_press', x: t.x, y: t.y, say: `长按 ${named(t)}` }; }
+  if ('tap' in a) { const t = target(a.tap); if (!t) return { error: 'tap 要编号或 [x,y]' }; if (t.stale) return t; return { type: 'tap', ...position(t), say: `点 ${named(t)}` }; }
+  if ('long_press' in a) { const t = target(a.long_press); if (!t) return { error: 'long_press 要编号或 [x,y]' }; if (t.stale) return t; return { type: 'long_press', ...position(t), say: `长按 ${named(t)}` }; }
   if ('tap_text' in a) { const text = String(a.tap_text ?? '').trim(); if (!text || text.length > 80) return { error: 'tap_text 要写屏幕上的字' }; return { type: 'tap_text', text, say: `点写着「${text}」的` }; }
   if ('type' in a) {
     const text = String(a.type ?? '');
     if (text.length > 2000) return { error: '文字太长' };
     const step = { type: 'type', text, clear: a.clear !== false, enter: a.enter === true, say: `${a.clear === false ? '追加' : '填入'}「${text.slice(0, 20)}${text.length > 20 ? '…' : ''}」${a.enter === true ? '并回车' : ''}` };
-    if (a.ref !== undefined) { const t = target(a.ref); if (!t) return { error: 'ref 要编号或 [x,y]' }; if (t.stale) return t; step.x = t.x; step.y = t.y; step.say += ` 到 ${named(t)}`; }
+    if (a.ref !== undefined) { const t = target(a.ref); if (!t) return { error: 'ref 要编号或 [x,y]' }; if (t.stale) return t; Object.assign(step, position(t)); step.say += ` 到 ${named(t)}`; }
     return step;
   }
   if ('key' in a) { const key = String(a.key); if (!['back', 'home', 'recents', 'notifications', 'enter'].includes(key)) return { error: 'key 只能是 back/home/recents/notifications/enter' }; return { type: 'key', key, say: `按 ${key}` }; }

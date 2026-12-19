@@ -311,7 +311,28 @@ public final class ScreenShareController {
 
     /** 兔酱帮手 when it is alive; otherwise Operit-style Shizuku shell, with the picture from projection. */
     private void operate(JSONArray list, boolean image, JSONObject request, long current, HandsLink.Done done) {
-        if (HandsLink.ready()) { HandsLink.steps(list, image, done); return; }
+        if (HandsLink.ready()) {
+            if (!valid(request, current)) { done.finish(new JSONArray(), null, null); return; }
+            // The helper process may die before replying. Never leave polling busy indefinitely.
+            class Reply implements HandsLink.Done, Runnable {
+                boolean finished;
+                @Override public void finish(JSONArray results, JSONObject ui, String jpeg) {
+                    if (finished) return;
+                    finished = true;
+                    main.removeCallbacks(this);
+                    done.finish(results, ui, jpeg);
+                }
+                @Override public void run() {
+                    if (closed || finished || current != generation) return;
+                    HandsLink.cancel();
+                    finish(new JSONArray().put(object("ok", false, "note", "帮手响应超时")), null, null);
+                }
+            }
+            Reply reply = new Reply();
+            main.postDelayed(reply, Math.max(1L, request.optLong("expires_at") - System.currentTimeMillis()));
+            HandsLink.steps(list, image, reply);
+            return;
+        }
         new ShellOperator(service, () -> valid(request, current)).run(list, (results, ui, ignored) -> {
             if (!image || ui == null || projection == null) { done.finish(results, ui, null); return; }
             projection.capture(frame -> {

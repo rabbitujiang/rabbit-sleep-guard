@@ -30,6 +30,7 @@ import java.util.Locale;
  * Modeled on Poki's look/do: one call, many steps, one read at the end.
  */
 public final class PhoneOperator {
+    public interface WindowHint { String windowFor(String pkg, int id); }
     public interface Done { void finish(JSONArray results, JSONObject ui, String jpeg); }
 
     private static final int MAX_ELEMENTS = 300;
@@ -92,6 +93,20 @@ public final class PhoneOperator {
     private float py(JSONObject s, String key) { return (float) s.optDouble(key) * screen.height(); }
 
     private void perform(JSONObject s, int index) {
+        if (s.has("view_id")) {
+            AccessibilityNodeInfo target = resolveRef(s);
+            if (target == null) { fail("控件已变化，请重新读屏后再操作"); return; }
+            if ("type".equals(s.optString("type"))) {
+                List<AccessibilityNodeInfo> fields = new ArrayList<>();
+                collectEditable(target, fields, 0);
+                AccessibilityNodeInfo input = pickField(fields, s);
+                if (input == null && fields.size() == 1) input = fields.get(0);
+                if (input == null) { fail("目标内没有唯一可用的输入框"); return; }
+                input.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                writeInput(input, s, index);
+                return;
+            }
+        }
         switch (s.optString("type")) {
             case "tap": gesture(px(s, "x"), py(s, "y"), px(s, "x"), py(s, "y"), 60, () -> ok(index, null, 450)); return;
             case "long_press": gesture(px(s, "x"), py(s, "y"), px(s, "x"), py(s, "y"), 800, () -> ok(index, null, 500)); return;
@@ -198,23 +213,52 @@ public final class PhoneOperator {
         gesture(x1, y1, x2, y2, 300, () -> later(() -> scrollTo(s, index, swipes + 1, signature), 600));
     }
 
-    private void type(JSONObject s, int index) {
-        AccessibilityNodeInfo input = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-        if (input == null || !input.isEditable()) {
-            List<AccessibilityNodeInfo> editable = new ArrayList<>();
-            for (AccessibilityNodeInfo root : roots()) collectEditable(root, editable, 0);
-            if (s.has("x")) {
-                for (AccessibilityNodeInfo node : editable) {
-                    Rect r = new Rect(); node.getBoundsInScreen(r);
-                    if (r.contains((int) px(s, "x"), (int) py(s, "y"))) { input = node; break; }
-                }
+    // A numbered reference must still identify the same visible control under the old point.
+    private AccessibilityNodeInfo resolveRef(JSONObject s) {
+        String id = s.optString("view_id");
+        if (id.isEmpty() || !s.has("x") || !s.has("y")) return null;
+        AccessibilityNodeInfo hit = null;
+        for (AccessibilityNodeInfo root : roots()) {
+            for (AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByViewId(id)) {
+                if (!node.isVisibleToUser() || !node.isEnabled() || !contains(node, s)) continue;
+                if (hit != null && !hit.equals(node)) return null;
+                hit = node;
             }
-            if ((input == null || !input.isEditable()) && editable.size() == 1) input = editable.get(0);
         }
-        if (input == null || !input.isEditable()) {
-            if (s.has("x")) { pasteAt(s, index); return; }
-            fail("没找到要写字的输入框，先点一下它（读不到界面的 App 要用 ref:[x,y] 指位置，会改成粘贴）"); return;
+        return hit;
+    }
+
+    private boolean contains(AccessibilityNodeInfo node, JSONObject s) {
+        Rect r = new Rect();
+        node.getBoundsInScreen(r);
+        return r.contains((int) px(s, "x"), (int) py(s, "y"));
+    }
+
+    private AccessibilityNodeInfo pickField(List<AccessibilityNodeInfo> fields, JSONObject s) {
+        AccessibilityNodeInfo match = null;
+        for (AccessibilityNodeInfo node : fields) {
+            if (!contains(node, s)) continue;
+            if (match != null && !match.equals(node)) return null;
+            match = node;
         }
+        return match;
+    }
+
+    private void type(JSONObject s, int index) {
+        boolean pointed = s.has("x") && s.has("y");
+        AccessibilityNodeInfo input = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (input == null || !input.isEditable() || !input.isVisibleToUser() || !input.isEnabled()
+                || (pointed && !contains(input, s))) {
+            List<AccessibilityNodeInfo> fields = new ArrayList<>();
+            for (AccessibilityNodeInfo root : roots()) collectEditable(root, fields, 0);
+            input = pointed ? pickField(fields, s) : fields.size() == 1 ? fields.get(0) : null;
+            if (input == null && pointed && fields.isEmpty()) { pasteAt(s, index); return; }
+        }
+        if (input == null) { fail("没找到唯一的输入框，请重新读屏指定输入框"); return; }
+        writeInput(input, s, index);
+    }
+
+    private void writeInput(AccessibilityNodeInfo input, JSONObject s, int index) {
         String text = s.optString("text");
         String old = input.getText() == null || input.isShowingHintText() ? "" : input.getText().toString();
         String value = s.optBoolean("clear", true) ? text : old + text;
@@ -266,7 +310,7 @@ public final class PhoneOperator {
 
     private void collectEditable(AccessibilityNodeInfo node, List<AccessibilityNodeInfo> out, int depth) {
         if (node == null || depth > 40 || out.size() > 20) return;
-        if (node.isEditable() && node.isVisibleToUser()) out.add(node);
+        if (node.isEditable() && node.isVisibleToUser() && node.isEnabled()) out.add(node);
         for (int i = 0; i < node.getChildCount(); i++) collectEditable(node.getChild(i), out, depth + 1);
     }
 
@@ -308,6 +352,7 @@ public final class PhoneOperator {
     }
 
     private static String label(AccessibilityNodeInfo node) {
+        if (node.isPassword()) return "";
         CharSequence t = node.getText();
         if (t != null && t.toString().trim().length() > 0) return t.toString().trim();
         CharSequence d = node.getContentDescription();
@@ -354,6 +399,10 @@ public final class PhoneOperator {
             ui.put("height", screen.height());
             ui.put("pkg", pkg);
             ui.put("app", appName(pkg));
+            if (service instanceof WindowHint && !roots.isEmpty()) {
+                String window = ((WindowHint) service).windowFor(pkg, roots.get(0).getWindowId());
+                if (!window.isEmpty()) ui.put("window_class", window);
+            }
             if (roots.isEmpty()) ui.put("note", "读不到界面结构");
             else if (elements.length() >= MAX_ELEMENTS) ui.put("note", "元素太多，只列了前 " + MAX_ELEMENTS + " 个");
             ui.put("elements", elements);
@@ -434,6 +483,8 @@ public final class PhoneOperator {
         try {
             JSONObject e = new JSONObject();
             e.put("r", role);
+            String id = node.getViewIdResourceName();
+            if (id != null && id.length() <= 160) e.put("view_id", id);
             e.put("t", clip(text.replace('\n', ' '), 80));
             e.put("f", f.toString());
             e.put("b", new JSONArray().put(r.left).put(r.top).put(r.right).put(r.bottom));

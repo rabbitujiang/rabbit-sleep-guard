@@ -2,9 +2,7 @@ plugins {
     id("com.android.application")
 }
 
-// 兔酱帮手: a separate tiny app that only holds the accessibility service.
-// It has no network, overlay, projection or device-admin permissions, so it does
-// not look like a remote-control bundle; 兔酱 talks to it over a signature-checked binder.
+// Standalone status UI and accessibility service. Keep the signing boundary with the main app.
 android {
     namespace = "com.rabbit.sleepguard.hands"
     compileSdk = 35
@@ -13,8 +11,8 @@ android {
         applicationId = "com.rabbit.sleepguard.hands"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
     }
 
     buildTypes {

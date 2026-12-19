@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
 
 /**
  * Operit-style fallback when no accessibility is available: the same steps, done through the
- * Shizuku shell (input tap/swipe/keyevent/text, uiautomator dump). vivo cannot remove this.
+ * Shizuku shell (input tap/swipe/keyevent/text, uiautomator dump).
  */
 final class ShellOperator {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -56,6 +56,7 @@ final class ShellOperator {
 
     /** Returns null on success, otherwise a failure note. */
     private String perform(JSONObject s) {
+        if (s.has("view_id")) return "帮手连接已变化，请重新读屏后再操作";
         switch (s.optString("type")) {
             case "tap": return ok(sh("input tap " + px(s, "x") + " " + py(s, "y")));
             case "long_press": return ok(sh("input swipe " + px(s, "x") + " " + py(s, "y") + " " + px(s, "x") + " " + py(s, "y") + " 800"));

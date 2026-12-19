@@ -8,7 +8,6 @@ import android.content.pm.PackageManager;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.provider.Settings;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -16,19 +15,28 @@ import org.json.JSONObject;
 final class HandsLink {
     interface Done { void finish(JSONArray results, JSONObject ui, String jpeg); }
 
-    static final String PACKAGE = "com.rabbit.sleepguard.hands";
-    static final String SERVICE = PACKAGE + "/" + PACKAGE + ".HandsAccessibilityService";
+    static final String PACKAGE = HandsStatus.PACKAGE;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile IHands hands;
-    private static boolean bound;
+    private static Context boundApp;
+    private static String bindError = "";
 
     private static final ServiceConnection CONNECTION = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            bindError = "";
             hands = IHands.Stub.asInterface(binder);
         }
         @Override public void onServiceDisconnected(ComponentName name) { hands = null; }
-        @Override public void onBindingDied(ComponentName name) { hands = null; bound = false; }
-        @Override public void onNullBinding(ComponentName name) { hands = null; }
+        @Override public void onBindingDied(ComponentName name) {
+            Context app = boundApp;
+            if (app == null) return;
+            disconnect(app);
+            connect(app);
+        }
+        @Override public void onNullBinding(ComponentName name) {
+            if (boundApp != null) disconnect(boundApp);
+            bindError = "帮手未提供连接";
+        }
     };
 
     private HandsLink() {}
@@ -42,44 +50,54 @@ final class HandsLink {
         }
     }
 
-    /** What the system settings list says (vivo may delete it from here). */
-    static boolean listed(Context context) {
-        String value = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-        return value != null && value.contains(PACKAGE + "/");
-    }
-
     static synchronized void connect(Context context) {
-        if (bound || !installed(context)) return;
+        if (boundApp != null || !installed(context)) return;
+        Context app = context.getApplicationContext();
         try {
             Intent intent = new Intent().setClassName(PACKAGE, PACKAGE + ".HandsService");
-            bound = context.getApplicationContext().bindService(intent, CONNECTION, Context.BIND_AUTO_CREATE);
+            if (app.bindService(intent, CONNECTION, Context.BIND_AUTO_CREATE)) {
+                boundApp = app;
+                bindError = "";
+            } else {
+                bindError = "无法绑定帮手";
+                release(app);
+            }
         } catch (RuntimeException error) {
-            bound = false;
+            bindError = "连接失败：" + error.getClass().getSimpleName();
             CrashLog.caught(context, "handsBind", error);
         }
     }
 
+    private static void release(Context app) {
+        try { app.unbindService(CONNECTION); } catch (IllegalArgumentException ignored) { }
+    }
+
     static synchronized void disconnect(Context context) {
-        if (!bound) return;
-        bound = false;
+        if (boundApp == null) return;
+        Context app = boundApp;
+        boundApp = null;
         hands = null;
-        try { context.getApplicationContext().unbindService(CONNECTION); } catch (IllegalArgumentException ignored) { }
+        release(app);
     }
 
     /** Linked and the helper's accessibility service is live right now. */
     static boolean ready() {
         IHands current = hands;
         if (current == null) return false;
-        try { return current.connected(); }
-        catch (Exception gone) { hands = null; return false; }
+        try {
+            boolean connected = current.connected();
+            bindError = "";
+            return connected;
+        } catch (Exception gone) {
+            bindError = "帮手通信失败：" + gone.getClass().getSimpleName();
+            return false;
+        }
     }
 
-    static String state(Context context) {
-        if (!installed(context)) return ShizukuShell.ready() ? "用 Shizuku 帮你点（没装帮手也行）" : "没装兔酱帮手，Shizuku 也没连上";
-        if (ready()) return "已连上，可以帮你点";
-        if (ShizukuShell.ready()) return "帮手没在跑，改用 Shizuku 帮你点（和 Operit 一样）";
-        if (!listed(context)) return "兔酱帮手的无障碍没开";
-        return hands == null ? "无障碍已开，正在连接" : "无障碍在名单里，但系统还没启动它";
+    static String state(Context context, boolean ready) {
+        if (!installed(context)) return "未安装兔酱帮手";
+        String detail = HandsStatus.describe(HandsSettings.listed(context), hands != null && bindError.isEmpty(), ready);
+        return detail + (bindError.isEmpty() ? "" : " · " + bindError);
     }
 
     static void cancel() {
@@ -106,7 +124,6 @@ final class HandsLink {
                 }
             });
         } catch (Exception gone) {
-            hands = null;
             MAIN.post(() -> done.finish(failure("兔酱帮手断开了"), null, null));
         }
     }

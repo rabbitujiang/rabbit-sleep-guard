@@ -77,7 +77,6 @@ public final class MainActivity extends Activity {
     private TextView shizukuDetail;
     private Switch shizukuSwitch;
     private TextView handsDetail;
-    private Button handsEnable;
     private final rikka.shizuku.Shizuku.OnRequestPermissionResultListener shizukuPermission =
             (requestCode, result) -> runOnUiThread(() -> {
                 if (requestCode != 2104) return;
@@ -295,12 +294,21 @@ public final class MainActivity extends Activity {
         LinearLayout handsCard = card(false);
         handsDetail = text("", 14, MINT);
         handsCard.addView(handsDetail);
-        handsCard.addView(text("有两种手：帮手小 app 活着就用它；被系统删了就自动改用 Shizuku 点（输中文只有帮手行）。都得同时开着 ② 看屏幕。", 13, MUTED), topMargin(6));
-        handsEnable = button("用 Shizuku 一键开帮手", true);
-        handsEnable.setOnClickListener(v -> enableHands(0));
+        handsCard.addView(text("请在系统中开启「兔酱帮手」，不是「兔酱」。需要先开 ② 看屏幕才能代操作。Shizuku 备用模式不支持中文输入。", 13, MUTED), topMargin(6));
+        Button handsEnable = button("打开帮手 · 查看连接记录", true);
+        handsEnable.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent().setClassName(HandsLink.PACKAGE, HandsLink.PACKAGE + ".HandsActivity"));
+            } catch (RuntimeException missing) {
+                toast("请安装或更新兔酱帮手至 1.1.0 以上");
+            }
+        });
         handsCard.addView(handsEnable, topMargin(12));
-        Button handsManual = button("去无障碍设置里手动开", false);
-        handsManual.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        Button handsManual = button("去系统开启无障碍", false);
+        handsManual.setOnClickListener(v -> {
+            try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
+            catch (RuntimeException missing) { toast("请在手机设置中搜索无障碍"); }
+        });
         handsCard.addView(handsManual, topMargin(8));
         root.addView(handsCard, topMargin(10));
 
@@ -634,38 +642,12 @@ public final class MainActivity extends Activity {
 
     private void renderHands() {
         if (handsDetail == null) return;
-        boolean ready = HandsLink.ready() || ShizukuShell.ready();
-        String state = HandsLink.state(this);
-        if (ready && !ProjectionService.running()) state += " · 开着 ② 看屏幕时才会动";
+        boolean ready = HandsLink.ready();
+        String state = HandsLink.state(this, ready);
+        if (!ready) state += ShizukuShell.ready() ? "\n备用：Shizuku 可用" : "\n备用：Shizuku 未连接";
+        if (!ProjectionService.running()) state += "\n系统共享未开启";
         handsDetail.setText(state);
         handsDetail.setTextColor(ready ? MINT : Color.rgb(255, 197, 143));
-        handsEnable.setText(HandsLink.ready() ? "帮手已就绪" : "用 Shizuku 一键开帮手");
-        handsEnable.setEnabled(!HandsLink.ready());
-    }
-
-    /** Appends 兔酱帮手 to the system accessibility list via Shizuku, keeping everything else. */
-    private void enableHands(int attempt) {
-        if (!HandsLink.installed(this)) { toast("先装兔酱帮手，再点这里"); return; }
-        if (!ShizukuShell.granted()) { toast("Shizuku 没在运行，或还没授权给兔酱"); return; }
-        ShizukuShell.connect(this);
-        if (!ShizukuShell.ready()) {
-            if (attempt < 4) healthUi.postDelayed(() -> enableHands(attempt + 1), 800L);
-            else toast("Shizuku 连不上，过一会儿再试");
-            return;
-        }
-        String svc = HandsLink.SERVICE;
-        String command = "cur=$(settings get secure enabled_accessibility_services); "
-                + "case \"$cur\" in *" + svc + "*) ;; ''|null) settings put secure enabled_accessibility_services " + svc + " ;; "
-                + "*) settings put secure enabled_accessibility_services \"$cur:" + svc + "\" ;; esac; "
-                + "settings put secure accessibility_enabled 1; sleep 4; settings get secure enabled_accessibility_services";
-        handsEnable.setEnabled(false);
-        handsEnable.setText("正在开…");
-        ShizukuShell.run(command, (ok, output) -> runOnUiThread(() -> {
-            HandsLink.connect(this);
-            boolean kept = output != null && output.contains(HandsLink.PACKAGE + "/");
-            toast(!ok ? "Shizuku 执行失败" : kept ? "开好了，过几秒状态会变绿" : "写进去了，可四秒后又被系统删掉了");
-            renderHands();
-        }));
     }
 
     private Switch toggle(String label, boolean checked) {

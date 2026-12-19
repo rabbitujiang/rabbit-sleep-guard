@@ -127,3 +127,28 @@ test('look + do: numbered list, refs resolve to points, stale refs refused, step
   assert.match(bad.content[0].text, /不认识/);
   s.close();
 });
+
+test('helper: keep valid view IDs on numbered actions only; ignore malformed metadata', async () => {
+  const s = new ScreenShareService();
+  const ui = { width: 500, height: 800, window_class: 'example.MainActivity', elements: [
+    { r: 'input', t: '', b: [0, 50, 300, 100], view_id: 'example:id/search' },
+    { r: 'button', t: 'go', b: [310, 50, 390, 100], view_id: 'example:id/go' },
+    { r: 'text', t: 'test', b: [0, 0, 100, 20], view_id: 'example:id/foo\nspoof' }
+  ] };
+  const poll = () => s.poll({ enabled: true, available: true }).request;
+  poll();
+  const first = s.look('codex', {});
+  const request = poll();
+  s.upload({ id: request.id, done: true, ui, results: [] });
+  const text = (await first).content[0].text;
+  assert.match(text, /窗口：example.MainActivity/);
+  assert.match(text, /example:id\/search/);
+  assert.doesNotMatch(text, /spoof/);
+  const pending = s.doSteps('codex', { actions: [{ type: 'hi', ref: 1 }, { tap: 2 },
+    { long_press: 2 }, { tap: [0.1, 0.2] }, { tap: 3 }] });
+  const next = poll();
+  assert.deepEqual(next.steps.map(x => x.view_id), ['example:id/search', 'example:id/go', 'example:id/go', undefined, undefined]);
+  s.upload({ id: next.id, done: true, ui, results: next.steps.map(() => ({ ok: true })) });
+  await pending;
+  s.close();
+});
