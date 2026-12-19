@@ -28,9 +28,8 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 
 /**
- * The floating rabbit. It lives in the accessibility service's window layer, so it needs no
- * extra permission. It only ever talks to this app's own server: unread counts come from
- * GET /api/device/orb a double tap forwards a poke through POST /api/device/orb/poke, a long press opens the warren.
+ * Prefer the separately authorized application window over the legacy overlay.
+ * A double tap sends a poke; a long press opens the warren.
  */
 public final class OrbController {
     private static final long POLL_MS = 20_000L;
@@ -40,7 +39,24 @@ public final class OrbController {
     private static final long POKE_COOLDOWN_MS = 60_000L;
     private static final long BOUNCE_EVERY_MS = 4_000L;
 
-    private final AccessibilityService service;
+    private final Context service;
+    private final boolean legacy;
+    // Both hosts and both guard UIs run on the main looper in the same process.
+    private static OrbController floating, fallback;
+    private static boolean guardOverlay, guardActivity;
+
+    static void guardVisible(boolean activity, boolean visible) {
+        if (activity) guardActivity = visible;
+        else guardOverlay = visible;
+        if (floating != null) floating.refreshNow();
+        if (fallback != null) fallback.refreshNow();
+    }
+
+    static boolean independent() { return floating != null && floating.attached; }
+
+    static boolean showing() {
+        return (floating != null && floating.attached) || (fallback != null && fallback.attached);
+    }
     private final WindowManager windowManager;
     private final GuardPreferences preferences;
     private final GuardApiClient api;
@@ -53,7 +69,6 @@ public final class OrbController {
     private ValueAnimator snap;
 
     private boolean started;
-    private boolean suppressed;
     private boolean attached;
     private boolean receiverRegistered;
     private boolean pollInFlight;
@@ -116,9 +131,10 @@ public final class OrbController {
                 if (GuardPreferences.isOrbKey(key)) handler.post(refresh);
             };
 
-    public OrbController(AccessibilityService service, WindowManager windowManager,
+    public OrbController(Context service, WindowManager windowManager,
                          GuardPreferences preferences, GuardApiClient api) {
         this.service = service;
+        legacy = service instanceof AccessibilityService;
         this.windowManager = windowManager;
         this.preferences = preferences;
         this.api = api;
@@ -127,6 +143,11 @@ public final class OrbController {
     public void start() {
         if (started) return;
         started = true;
+        if (legacy) fallback = this;
+        else {
+            floating = this;
+            if (fallback != null) fallback.refreshNow();
+        }
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_ON);
         filter.addAction(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_USER_PRESENT);
@@ -156,16 +177,17 @@ public final class OrbController {
         preferences.unlisten(preferenceListener);
         handler.removeCallbacksAndMessages(null);
         detach();
-    }
-
-    /** The guard card owns the screen while it is up; the rabbit steps aside. */
-    public void setSuppressed(boolean value) {
-        suppressed = value;
-        handler.post(refresh);
+        if (fallback == this) fallback = null;
+        if (floating == this) {
+            floating = null;
+            if (fallback != null) fallback.refreshNow();
+        }
     }
 
     private void refreshNow() {
-        boolean wanted = started && !suppressed && preferences.orbEnabled()
+        boolean wanted = started && !guardActivity && !guardOverlay
+                && (legacy ? floating == null : android.provider.Settings.canDrawOverlays(service))
+                && preferences.orbEnabled()
                 && preferences.configured() && screenUsable();
         if (wanted) {
             attach();
@@ -189,7 +211,8 @@ public final class OrbController {
         if (root == null) buildViews();
         params = new WindowManager.LayoutParams(
                 dp(84), dp(92),
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                legacy ? WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                        : WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
@@ -364,6 +387,7 @@ public final class OrbController {
         private boolean dragging;
         private boolean longPressed;
         private final Runnable longPress = () -> {
+            if (!attached) return;
             longPressed = true;
             handler.removeCallbacks(tapDecision);
             tapCount = 0;

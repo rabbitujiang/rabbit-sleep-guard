@@ -35,13 +35,15 @@ final class PhoneOperator {
     private static final int MAX_ELEMENTS = 300;
     private final AccessibilityService service;
     private final Handler main;
+    private final java.util.function.BooleanSupplier allowed;
     private final Rect screen;
     private JSONArray steps;
     private boolean image;
     private Done done;
     private final JSONArray results = new JSONArray();
 
-    PhoneOperator(AccessibilityService service, Handler main) {
+    PhoneOperator(AccessibilityService service, Handler main, java.util.function.BooleanSupplier allowed) {
+        this.allowed = allowed;
         this.service = service;
         this.main = main;
         screen = ((WindowManager) service.getSystemService(Context.WINDOW_SERVICE)).getMaximumWindowMetrics().getBounds();
@@ -54,8 +56,16 @@ final class PhoneOperator {
         next(0);
     }
 
+    // A new projection consent is view-only. Do not resume a previous control batch.
+    private void later(Runnable task, long delay) {
+        main.postDelayed(() -> {
+            if (allowed.getAsBoolean()) task.run();
+            else done.finish(results, null, null);
+        }, delay);
+    }
+
     private void next(int index) {
-        if (index >= steps.length()) { main.postDelayed(this::read, steps.length() == 0 ? 0 : 500); return; }
+        if (index >= steps.length()) { later(this::read, steps.length() == 0 ? 0 : 500); return; }
         JSONObject step = steps.optJSONObject(index);
         if (step == null) { fail("步骤为空"); return; }
         try { perform(step, index); }
@@ -64,12 +74,12 @@ final class PhoneOperator {
 
     private void ok(int index, String note, long settleMs) {
         results.put(result(true, note));
-        main.postDelayed(() -> next(index + 1), settleMs);
+        later(() -> next(index + 1), settleMs);
     }
 
     private void fail(String note) {
         results.put(result(false, note));
-        main.postDelayed(this::read, 400);
+        later(this::read, 400);
     }
 
     private static JSONObject result(boolean ok, String note) {
@@ -92,7 +102,7 @@ final class PhoneOperator {
             case "tap_text": tapText(s.optString("text"), index, System.currentTimeMillis() + 4000); return;
             case "scroll_to": scrollTo(s, index, 0, null); return;
             case "type":
-                if (s.has("x") && s.has("y")) gesture(px(s, "x"), py(s, "y"), px(s, "x"), py(s, "y"), 60, () -> main.postDelayed(() -> type(s, index), 450));
+                if (s.has("x") && s.has("y")) gesture(px(s, "x"), py(s, "y"), px(s, "x"), py(s, "y"), 60, () -> later(() -> type(s, index), 450));
                 else type(s, index);
                 return;
             default: fail("不认识的动作");
@@ -160,7 +170,7 @@ final class PhoneOperator {
     private void tapText(String text, int index, long deadline) {
         AccessibilityNodeInfo node = findText(text, false);
         if (node == null) {
-            if (System.currentTimeMillis() < deadline) { main.postDelayed(() -> tapText(text, index, deadline), 500); return; }
+            if (System.currentTimeMillis() < deadline) { later(() -> tapText(text, index, deadline), 500); return; }
             fail("屏幕上没找到「" + text + "」");
             return;
         }
@@ -185,7 +195,7 @@ final class PhoneOperator {
         else if ("up".equals(dir)) { y1 = cy - dy; y2 = cy + dy; }
         else if ("right".equals(dir)) { x1 = cx + dx; x2 = cx - dx; }
         else { x1 = cx - dx; x2 = cx + dx; }
-        gesture(x1, y1, x2, y2, 300, () -> main.postDelayed(() -> scrollTo(s, index, swipes + 1, signature), 600));
+        gesture(x1, y1, x2, y2, 300, () -> later(() -> scrollTo(s, index, swipes + 1, signature), 600));
     }
 
     private void type(JSONObject s, int index) {
@@ -221,7 +231,7 @@ final class PhoneOperator {
         try { cm.setPrimaryClip(android.content.ClipData.newPlainText("rabbit", text)); }
         catch (RuntimeException e) { fail("放不进剪贴板：" + e.getMessage()); return; }
         float x = px(s, "x"), y = py(s, "y");
-        gesture(x, y, x, y, 800, () -> main.postDelayed(() -> findPaste(index, System.currentTimeMillis() + 2500), 400));
+        gesture(x, y, x, y, 800, () -> later(() -> findPaste(index, System.currentTimeMillis() + 2500), 400));
     }
 
     private void findPaste(int index, long deadline) {
@@ -232,7 +242,7 @@ final class PhoneOperator {
             gesture(r.exactCenterX(), r.exactCenterY(), r.exactCenterX(), r.exactCenterY(), 60, () -> ok(index, "读不到输入框，已用剪贴板粘贴（没法读回核对，看一眼图）", 600));
             return;
         }
-        if (System.currentTimeMillis() < deadline) { main.postDelayed(() -> findPaste(index, deadline), 250); return; }
+        if (System.currentTimeMillis() < deadline) { later(() -> findPaste(index, deadline), 250); return; }
         fail("字已放进剪贴板、也长按了，但没找到「粘贴」，看图点它");
     }
 
@@ -241,11 +251,11 @@ final class PhoneOperator {
         input.refresh();
         String now = input.getText() == null ? "" : input.getText().toString();
         boolean verified = input.isPassword() || now.equals(value);
-        if (!verified && tries < 5) { main.postDelayed(() -> verify(input, value, s, index, tries + 1), 250); return; }
+        if (!verified && tries < 5) { later(() -> verify(input, value, s, index, tries + 1), 250); return; }
         if (!verified) { fail("写进去后读回来不一致：「" + clip(now, 30) + "」"); return; }
         if (s.optBoolean("enter")) {
             final AccessibilityNodeInfo field = input;
-            main.postDelayed(() -> {
+            later(() -> {
                 if (field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId())) ok(index, "已核对并回车", 700);
                 else fail("字写好了，但回车没按下去（可能要点发送按钮）");
             }, 200);

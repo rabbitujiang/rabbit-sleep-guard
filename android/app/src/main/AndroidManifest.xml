@@ -8,6 +8,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+
     <queries>
         <package android:name="com.vivo.familycare.local" />
         <provider android:authorities="com.vivo.familycare.local.TimeManagerAppProvider" />
@@ -53,6 +56,14 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Sleep guard chosen by the user: watches the foreground app and closes apps the user blocked for the night." />
         </service>
+
+        <service android:name=".FloatingRabbitService" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled interactive floating rabbit with unread status and a shortcut to open the companion app." />
+        </service>
+        <service android:name=".ProjectionService" android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

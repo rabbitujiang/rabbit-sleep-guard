@@ -43,6 +43,16 @@ public final class ShizukuGuardActivity extends Activity {
         render();
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        OrbController.guardVisible(true, true);
+    }
+
+    @Override protected void onStop() {
+        OrbController.guardVisible(true, false);
+        super.onStop();
+    }
+
     private void render() {
         Intent intent = getIntent();
         int attempts = Math.max(1, intent.getIntExtra("attempts", preferences.attempts()));

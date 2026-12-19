@@ -32,7 +32,9 @@ import java.util.concurrent.Executors;
 
 /** Opt-in, request-driven screenshots, independent of the sleep guard's network queue. */
 public final class ScreenShareController {
-    private final AccessibilityService service;
+    private final Context service;
+    private final AccessibilityService bridge;
+    private final ProjectionService projection;
     private final GuardPreferences preferences;
     private final SharedPreferences settings;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -44,28 +46,47 @@ public final class ScreenShareController {
     private final SharedPreferences.OnSharedPreferenceChangeListener listener = this::preferenceChanged;
 
     private void preferenceChanged(SharedPreferences prefs, String key) {
-        if ("screen_share_enabled".equals(key)) main.post(() -> {
+        if (projection != null) return;
+        if ("screen_share_enabled".equals(key)) {
             if (closed) return;
             generation++;
             GuardNotification.screenSharing(service, preferences.screenSharing());
             main.removeCallbacks(tick);
             main.post(tick);
-        });
+        }
     }
 
-    public ScreenShareController(AccessibilityService service, GuardPreferences preferences) {
+    ScreenShareController(AccessibilityService service, GuardPreferences preferences) {
+        this(service, preferences, service, null);
+    }
+
+    ScreenShareController(ProjectionService service, GuardPreferences preferences) {
+        this(service, preferences, null, service);
+    }
+
+    private ScreenShareController(Context service, GuardPreferences preferences,
+                                  AccessibilityService bridge, ProjectionService projection) {
+        this.bridge = bridge;
+        this.projection = projection;
         this.service = service;
         this.preferences = preferences;
         settings = service.getSharedPreferences("rabbit_sleep_guard", Context.MODE_PRIVATE);
-        settings.registerOnSharedPreferenceChangeListener(listener);
-        GuardNotification.screenSharing(service, preferences.screenSharing());
+        if (projection == null) {
+            settings.registerOnSharedPreferenceChangeListener(listener);
+            GuardNotification.screenSharing(service, preferences.screenSharing());
+        }
         main.post(tick);
+    }
+
+    private boolean enabled() {
+        return !closed && Build.VERSION.SDK_INT >= 30 && (projection != null
+                ? ProjectionService.running() : preferences.screenSharing() && !ProjectionService.running());
     }
 
     private boolean available() {
         PowerManager power = (PowerManager) service.getSystemService(Context.POWER_SERVICE);
         KeyguardManager keyguard = (KeyguardManager) service.getSystemService(Context.KEYGUARD_SERVICE);
-        return !closed && Build.VERSION.SDK_INT >= 30 && preferences.screenSharing()
+        return enabled()
                 && power != null && power.isInteractive() && keyguard != null && !keyguard.isKeyguardLocked();
     }
 
@@ -83,9 +104,9 @@ public final class ScreenShareController {
 
     private void poll() {
         if (closed) return;
-        if (busy || !preferences.configured()) { schedule(); return; }
+        if (busy || !preferences.configured() || (projection == null && ProjectionService.running())) { schedule(); return; }
         // When disabled or locked, notify once on state change; do not repeatedly poll the network.
-        boolean enabled = preferences.screenSharing() && Build.VERSION.SDK_INT >= 30;
+        boolean enabled = enabled();
         boolean ready = available();
         if (!ready && lastUnavailableReported && lastEnabled == enabled) { schedule(); return; }
         lastEnabled = enabled;
@@ -99,7 +120,11 @@ public final class ScreenShareController {
                 lastUnavailableReported = !ready && result.optBoolean("ok");
                 JSONObject request = result.optJSONObject("request");
                 if (request != null && current == generation && available()) {
-                    if ("steps".equals(request.optString("kind"))) steps(request);
+                    if (projection != null && request.has("kind") && !imageOnly(request)) {
+                        busy = true;
+                        failure(request.optString("id"), "accessibility_required_for_controls");
+                    } else if (projection != null) capture(request, current);
+                    else if ("steps".equals(request.optString("kind"))) steps(request);
                     else if ("action".equals(request.optString("kind"))) perform(request);
                     else capture(request, current);
                 }
@@ -110,13 +135,30 @@ public final class ScreenShareController {
     private boolean lastUnavailableReported = false;
     private boolean lastEnabled = false;
 
+    private static boolean imageOnly(JSONObject request) {
+        JSONArray steps = request.optJSONArray("steps");
+        return "steps".equals(request.optString("kind")) && steps != null
+                && steps.length() == 0 && request.optBoolean("image");
+    }
+
+    private boolean valid(JSONObject request, long current) {
+        return current == generation && available() && System.currentTimeMillis() < request.optLong("expires_at");
+    }
+
     private void capture(JSONObject request, long current) {
         if (Build.VERSION.SDK_INT < 30) { schedule(); return; }
         busy = true;
         String id = request.optString("id");
         if (System.currentTimeMillis() >= request.optLong("expires_at")) { busy = false; schedule(); return; }
         try {
-            service.takeScreenshot(Display.DEFAULT_DISPLAY, service.getMainExecutor(), new AccessibilityService.TakeScreenshotCallback() {
+            if (projection != null) {
+                projection.capture(frame -> {
+                    if (frame == null) { failure(id, "projection_frame_unavailable"); return; }
+                    uploadFrame(frame, request, current);
+                });
+                return;
+            }
+            bridge.takeScreenshot(Display.DEFAULT_DISPLAY, service.getMainExecutor(), new AccessibilityService.TakeScreenshotCallback() {
                 @Override public void onSuccess(AccessibilityService.ScreenshotResult result) {
                     HardwareBuffer buffer = result.getHardwareBuffer();
                     Bitmap hardware = null;
@@ -128,26 +170,7 @@ public final class ScreenShareController {
                         bitmap = hardware.copy(Bitmap.Config.ARGB_8888, false);
                         final Bitmap source = bitmap;
                         bitmap = null;
-                        String viewer = request.optString("viewer");
-                        String name = viewerName(viewer);
-                        Toast.makeText(service, name + "正在看这一张屏幕", Toast.LENGTH_LONG).show();
-                        network.execute(() -> {
-                            Bitmap scaled = null;
-                            try {
-                                int longest = Math.max(source.getWidth(), source.getHeight());
-                                float ratio = Math.min(1f, 1600f / longest);
-                                scaled = Bitmap.createScaledBitmap(source, Math.max(1, Math.round(source.getWidth()*ratio)), Math.max(1, Math.round(source.getHeight()*ratio)), true);
-                                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                                scaled.compress(Bitmap.CompressFormat.JPEG, 80, bytes);
-                                if (available() && current == generation && System.currentTimeMillis() < request.optLong("expires_at")) {
-                                    exchange("/api/device/screen/result", object("id", id, "data", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)));
-                                }
-                            } finally {
-                                if (scaled != null && scaled != source) scaled.recycle();
-                                source.recycle();
-                                main.post(() -> { busy = false; schedule(); });
-                            }
-                        });
+                        uploadFrame(source, request, current);
                     } catch (Exception error) {
                         failure(id, "screenshot_encode_failed");
                     } finally {
@@ -160,6 +183,42 @@ public final class ScreenShareController {
                 @Override public void onFailure(int code) { failure(id, "android_screenshot_error_" + code); }
             });
         } catch (Exception error) { failure(id, "screenshot_permission_unavailable"); }
+    }
+
+    private void uploadFrame(Bitmap source, JSONObject request, long current) {
+        if (!valid(request, current)) {
+            source.recycle();
+            busy = false;
+            schedule();
+            return;
+        }
+        Toast.makeText(service, viewerName(request.optString("viewer")) + "正在看这一张屏幕", Toast.LENGTH_LONG).show();
+        network.execute(() -> {
+            Bitmap scaled = null;
+            String id = request.optString("id");
+            try {
+                int longest = Math.max(source.getWidth(), source.getHeight());
+                scaled = Bitmap.createScaledBitmap(source, ProjectionFrame.dimension(source.getWidth(), longest),
+                        ProjectionFrame.dimension(source.getHeight(), longest), true);
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, 80, bytes) || bytes.size() > 2100000)
+                    throw new IllegalStateException("invalid_image");
+                JSONObject body = object("id", id, "data", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP));
+                if (imageOnly(request)) {
+                    body.put("done", true).put("results", new JSONArray()).put("ui", object(
+                            "width", scaled.getWidth(), "height", scaled.getHeight(),
+                            "elements", new JSONArray(), "note", "仅共享画面，不提供控件或代操作"));
+                }
+                if (valid(request, current)) exchange("/api/device/screen/result", body);
+            } catch (Exception error) {
+                if (valid(request, current)) exchange("/api/device/screen/result",
+                        object("id", id, "error", "screenshot_encode_failed"));
+            } finally {
+                if (scaled != null && scaled != source) scaled.recycle();
+                source.recycle();
+                main.post(() -> { busy = false; schedule(); });
+            }
+        });
     }
 
     private static String viewerName(String viewer) {
@@ -195,7 +254,7 @@ public final class ScreenShareController {
             } else { failure(id, "unknown_action"); return; }
             GestureDescription gesture = new GestureDescription.Builder()
                     .addStroke(new GestureDescription.StrokeDescription(path, 0, duration)).build();
-            boolean sent = service.dispatchGesture(gesture, new AccessibilityService.GestureResultCallback() {
+            boolean sent = bridge.dispatchGesture(gesture, new AccessibilityService.GestureResultCallback() {
                 @Override public void onCompleted(GestureDescription g) { done(id); }
                 @Override public void onCancelled(GestureDescription g) { failure(id, "gesture_cancelled"); }
             }, main);
@@ -212,12 +271,14 @@ public final class ScreenShareController {
         String who = viewerName(request.optString("viewer"));
         Toast.makeText(service, list != null && list.length() > 0 ? who + "正在帮你操作手机" : who + "正在读屏幕", Toast.LENGTH_SHORT).show();
         try {
-            new PhoneOperator(service, main).run(list, request.optBoolean("image"), (results, ui, jpeg) -> {
+            long current = generation;
+            new PhoneOperator(bridge, main, () -> valid(request, current)).run(list, request.optBoolean("image"), (results, ui, jpeg) -> {
                 if (closed) return;
+                if (ui == null || !valid(request, current)) { busy = false; schedule(); return; }
                 JSONObject body = object("id", id, "done", true, "results", results, "ui", ui);
                 if (jpeg != null) { try { body.put("data", jpeg); } catch (Exception ignored) { } }
                 network.execute(() -> {
-                    exchange("/api/device/screen/result", body);
+                    if (valid(request, current)) exchange("/api/device/screen/result", body);
                     main.post(() -> { busy = false; schedule(); });
                 });
             });
@@ -225,11 +286,11 @@ public final class ScreenShareController {
     }
 
     private void globalAction(String id, int action) {
-        if (service.performGlobalAction(action)) done(id); else failure(id, "global_action_failed");
+        if (bridge.performGlobalAction(action)) done(id); else failure(id, "global_action_failed");
     }
 
     private void typeText(String id, String text) {
-        AccessibilityNodeInfo node = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        AccessibilityNodeInfo node = bridge.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
         if (node == null) { failure(id, "no_focused_input"); return; }
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
@@ -287,8 +348,16 @@ public final class ScreenShareController {
     public void close() {
         closed = true; generation++;
         main.removeCallbacks(tick);
-        settings.unregisterOnSharedPreferenceChangeListener(listener);
-        GuardNotification.screenSharing(service, false);
+        if (projection == null) {
+            settings.unregisterOnSharedPreferenceChangeListener(listener);
+            GuardNotification.screenSharing(service, false);
+        } else {
+            network.execute(() -> {
+                if (!ProjectionService.running() && !preferences.screenSharing()) {
+                    exchange("/api/device/screen/poll", object("enabled", false, "available", false));
+                }
+            });
+        }
         network.shutdown();
     }
 }

@@ -39,6 +39,21 @@ public final class GuardNotification {
         return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
+    static void foreground(android.app.Service host, int id, String title, String detail,
+                           int type, PendingIntent stop) {
+        createChannels(host);
+        Notification.Builder note = new Notification.Builder(host, CHANNEL_STATUS)
+                .setSmallIcon(R.drawable.ic_guard).setContentTitle(title).setContentText(detail)
+                .setContentIntent(openApp(host)).setOngoing(true).setOnlyAlertOnce(true);
+        if (stop != null) note.addAction(new Notification.Action.Builder(
+                android.graphics.drawable.Icon.createWithResource(host, R.drawable.ic_guard),
+                "停止共享", stop).build());
+        if (Build.VERSION.SDK_INT >= 34 || (Build.VERSION.SDK_INT >= 29
+                && type == android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)) {
+            host.startForeground(id, note.build(), type);
+        } else host.startForeground(id, note.build());
+    }
+
     public static void showActive(Context context, int attempts) {
         if (!allowed(context)) return;
         createChannels(context);

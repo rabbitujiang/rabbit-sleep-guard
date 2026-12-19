@@ -13,6 +13,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
+import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -66,6 +67,13 @@ public final class MainActivity extends Activity {
     private TextView guardDetail;
     private TextView serviceDetail;
     private Button diagnose;
+    private static final int CONSENT = 2112;
+    private Button overlayPermission;
+    private TextView orbDetail;
+    private Button projectionButton;
+    private TextView projectionDetail;
+    private Switch legacySharing;
+    private boolean updatingSharing;
     private TextView shizukuDetail;
     private Switch shizukuSwitch;
     private final rikka.shizuku.Shizuku.OnRequestPermissionResultListener shizukuPermission =
@@ -86,6 +94,7 @@ public final class MainActivity extends Activity {
             renderService();
             diagnose.setText(GuardProbe.label());
             renderShizuku();
+            renderCompanions();
             healthUi.postDelayed(this, 1500L);
         }
     };
@@ -127,6 +136,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         GuardProbe.visible(true);
+        FloatingRabbitService.sync(this, preferences);
         if (guardStatus != null) refreshStatus();
         healthUi.removeCallbacks(updateService);
         updateService.run();
@@ -267,9 +277,9 @@ public final class MainActivity extends Activity {
 
         addSectionTitle(root, "执行权限");
         LinearLayout permissions = card(false);
-        TextView permissionHint = text("连接后分段启动，悬浮兔子约 12 秒后显示。若很快断开，请查看上方的阶段记录。", 14, MUTED);
+        TextView permissionHint = text("独立模式：悬浮兔子用悬浮窗权限，守卫用 Shizuku，看屏幕用下方的系统共享。三项都不必开启无障碍。", 14, MUTED);
         permissions.addView(permissionHint);
-        Button accessibility = button("打开无障碍设置", true);
+        Button accessibility = button("无障碍设置（旧模式，可选）", false);
         accessibility.setOnClickListener(view -> {
             GuardHealth.record(this, "打开无障碍设置", GuardHealth.connected());
             startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
@@ -291,7 +301,7 @@ public final class MainActivity extends Activity {
         permissions.addView(lockScreen, topMargin(10));
 
         Switch orbSwitch = new Switch(this);
-        orbSwitch.setText("悬浮兔子（有未读会炸毛，戳一下冒爱心，连戳两下回兔子窝）");
+        orbSwitch.setText("悬浮兔子 · 单击冒爱心，双击戳一戳，长按回窝");
         orbSwitch.setTextColor(INK);
         orbSwitch.setTextSize(15f);
         orbSwitch.setChecked(preferences.orbEnabled());
@@ -301,8 +311,18 @@ public final class MainActivity extends Activity {
         orbSwitch.setTrackTintList(new ColorStateList(
                 new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
                 new int[]{Color.argb(110, 128, 236, 213), Color.argb(75, 117, 128, 158)}));
-        orbSwitch.setOnCheckedChangeListener((button, checked) -> preferences.setOrbEnabled(checked));
+        orbSwitch.setOnCheckedChangeListener((button, checked) -> {
+            preferences.setOrbEnabled(checked);
+            FloatingRabbitService.sync(this, preferences);
+            renderCompanions();
+        });
         permissions.addView(orbSwitch, topMargin(10));
+
+        orbDetail = text("", 13, MUTED);
+        permissions.addView(orbDetail, topMargin(4));
+        overlayPermission = button("允许悬浮窗", true);
+        overlayPermission.setOnClickListener(v -> openOverlaySettings());
+        permissions.addView(overlayPermission, topMargin(8));
 
         shizukuSwitch = new Switch(this);
         shizukuSwitch.setText("Shizuku 守卫（无障碍被系统踢掉时用：到点直接关掉受限应用）");
@@ -331,37 +351,35 @@ public final class MainActivity extends Activity {
 
         addSectionTitle(root, "陪伴 · 看屏幕");
         LinearLayout shareCard = card(false);
-        Switch sharing = new Switch(this);
-        sharing.setText("让我们看屏幕");
-        sharing.setTextColor(INK);
-        sharing.setTextSize(15f);
-        sharing.setEnabled(Build.VERSION.SDK_INT >= 30);
-        sharing.setChecked(preferences.screenSharing());
-        sharing.setOnCheckedChangeListener((button, checked) -> {
-            if (checked) {
-                sharing.setChecked(false);
-                new android.app.AlertDialog.Builder(this)
-                    .setTitle("开启屏幕共享")
-                    .setMessage("开启后，连接这台服务器的伴侣可以在手机亮屏解锁时按需获取一张屏幕，画面可能包含正在显示的消息。每次截图会提示是谁在看，不连续录制；随时关闭这个开关即可停止。")
-                    .setPositiveButton("开启共享", (dialog, which) -> {
-                        preferences.setScreenSharing(true);
-                        sharing.setOnCheckedChangeListener(null);
-                        sharing.setChecked(true);
-                        sharing.setOnCheckedChangeListener((v, on) -> {
-                            preferences.setScreenSharing(on);
-                            GuardNotification.screenSharing(this, on);
-                        });
-                        GuardNotification.screenSharing(this, true);
-                    }).setNegativeButton("暂不开启", null).show();
-            } else {
+        projectionButton = button("开始系统共享", true);
+        projectionButton.setOnClickListener(v -> toggleProjection());
+        shareCard.addView(projectionButton);
+        projectionDetail = text("", 13, MINT);
+        shareCard.addView(projectionDetail, topMargin(8));
+        shareCard.addView(text("系统授权后，已连接的伴侣可按需看一张选定的画面，可能包含消息。每次看图会提示，不录制视频、不能代操作。熄屏或点停止即结束，再开需重新授权。", 13, MUTED), topMargin(8));
+        legacySharing = new Switch(this);
+        legacySharing.setText("旧模式 · 无障碍看屏幕和代操作");
+        legacySharing.setTextColor(INK);
+        legacySharing.setTextSize(14f);
+        legacySharing.setChecked(preferences.screenSharing());
+        legacySharing.setOnCheckedChangeListener((v, checked) -> {
+            if (updatingSharing) return;
+            if (!checked) {
                 preferences.setScreenSharing(false);
                 GuardNotification.screenSharing(this, false);
+                return;
             }
+            renderCompanions();
+            if (ProjectionService.running()) return;
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("开启无障碍共享和代操作？")
+                    .setMessage("亮屏解锁时，已连接的伴侣可以按需截图、读取界面、点击、滑动和输入。使用时会提示，关闭此开关可停止。")
+                    .setPositiveButton("开启旧模式", (dialog, which) -> {
+                        if (!ProjectionService.running()) preferences.setScreenSharing(true);
+                        renderCompanions();
+                    }).setNegativeButton("取消", null).show();
         });
-        shareCard.addView(sharing);
-        shareCard.addView(text(Build.VERSION.SDK_INT >= 30
-            ? "开启后按需分享一张屏幕，不录屏。锁屏、息屏时不截图；截图后会提示是谁在看。需要启用无障碍服务。"
-            : "此功能需要 Android 11 或以上，睡眠守卫仍可正常使用。", 13, MUTED), topMargin(10));
+        shareCard.addView(legacySharing, topMargin(16));
         root.addView(shareCard, topMargin(10));
 
         addSectionTitle(root, "受限应用");
@@ -453,7 +471,13 @@ public final class MainActivity extends Activity {
             toast("设备令牌太短，请复制完整值");
             return;
         }
+        if (!url.equals(preferences.serverUrl()) || !token.equals(preferences.deviceToken())) {
+            ProjectionService.stop();
+            preferences.setScreenSharing(false);
+        }
         preferences.saveConnection(url, token);
+        FloatingRabbitService.sync(this, preferences);
+        renderCompanions();
         connectionState.setText("连接中");
         api.reportDeviceStatus(DeviceStatusReader.read(this), result -> runOnUiThread(() -> {
             if (result.requestOk) {
@@ -505,13 +529,18 @@ public final class MainActivity extends Activity {
         renderService();
     }
 
+    private boolean canGuard() {
+        return GuardHealth.ready() || (preferences.shizukuGuard() && ShizukuGuardService.running
+                && ShizukuShell.ready() && UsageSync.hasAccess(this) && preferences.configured());
+    }
+
     private void renderService() {
-        boolean live = GuardHealth.ready();
+        boolean live = canGuard();
         guardStatus.setText(!guardActive ? "未开启" : live ? "守卫中" : "待连接");
         guardStatus.setBackground(chipDrawable(guardActive && live));
         serviceDetail.setTextColor(live ? MINT : Color.rgb(255, 197, 143));
-        serviceDetail.setText(GuardHealth.status(this)
-                + (live ? "" : " · 暂不能自动拦截\n" + GuardHealth.events(this)));
+        serviceDetail.setText(live && !GuardHealth.ready() ? "Shizuku 守卫就绪 · 不需要无障碍"
+                : GuardHealth.status(this) + (live ? "" : " · 暂不能自动拦截\n" + GuardHealth.events(this)));
     }
 
     private void renderRemote(GuardApiClient.Result result) {
@@ -544,13 +573,61 @@ public final class MainActivity extends Activity {
         GuardApiClient.Callback callback = result -> runOnUiThread(() -> {
             if (result.requestOk) {
                 renderRemote(result);
-                toast(!start ? "守卫已结束" : GuardHealth.ready()
+                toast(!start ? "守卫已结束" : canGuard()
                         ? "今晚的守卫已开启" : "守卫已登记，等待自动拦截就绪");
             } else {
                 toast("操作失败：" + result.error);
             }
         });
         if (start) api.start(callback); else api.stop(callback);
+    }
+
+    private void openOverlaySettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (RuntimeException error) {
+            try { startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)); }
+            catch (RuntimeException missing) { toast("请在系统设置搜索「悬浮窗」，允许兔酱显示"); }
+        }
+    }
+
+    private void renderCompanions() {
+        boolean allowed = Settings.canDrawOverlays(this);
+        overlayPermission.setText(allowed ? "管理悬浮窗权限" : "允许悬浮窗");
+        orbDetail.setText(!preferences.orbEnabled() ? "悬浮兔子已关闭"
+                : !preferences.configured() ? "请先保存服务器连接"
+                : OrbController.showing() ? (OrbController.independent() ? "独立悬浮兔子已显示" : "无障碍悬浮兔子已显示")
+                : !allowed ? "点下方按钮，允许兔酱显示在其他应用上层" : "已获悬浮窗权限 · 暂未显示");
+        boolean active = ProjectionService.running();
+        projectionButton.setText(active ? "停止系统共享" : "开始系统共享");
+        projectionButton.setEnabled(Build.VERSION.SDK_INT >= 30);
+        projectionDetail.setText(Build.VERSION.SDK_INT < 30 ? "看屏幕需要 Android 11 或以上"
+                : active ? "共享中 · 仅限看图" : "系统共享未开启");
+        updatingSharing = true;
+        legacySharing.setChecked(preferences.screenSharing());
+        legacySharing.setEnabled(!active && Build.VERSION.SDK_INT >= 30);
+        updatingSharing = false;
+    }
+
+    private void toggleProjection() {
+        if (ProjectionService.running()) {
+            ProjectionService.stop();
+            renderCompanions();
+            return;
+        }
+        if (!preferences.configured()) { toast("请先保存服务器连接"); return; }
+        try {
+            startActivityForResult(getSystemService(MediaProjectionManager.class)
+                    .createScreenCaptureIntent(), CONSENT);
+        } catch (RuntimeException error) { toast("系统暂时无法启动屏幕共享"); }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != CONSENT || resultCode != RESULT_OK || data == null) return;
+        try { ProjectionService.start(this, data); }
+        catch (RuntimeException error) { toast("启动系统共享失败，请重试"); }
     }
 
     private void toggleShizuku(boolean enabled) {

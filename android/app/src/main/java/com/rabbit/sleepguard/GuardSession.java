@@ -162,7 +162,6 @@ final class GuardSession extends android.content.ContextWrapper {
         GuardHealth.phase("悬浮兔子阶段", true);
         try {
             orb = new OrbController(bridge, windowManager, preferences, api);
-            if (overlay != null) orb.setSuppressed(true);
             orb.start();
         } catch (RuntimeException error) {
             CrashLog.caught(this, "orb", error);
@@ -397,7 +396,7 @@ final class GuardSession extends android.content.ContextWrapper {
         try {
             windowManager.addView(card, params);
             overlay = card;
-            if (orb != null) orb.setSuppressed(true);
+            OrbController.guardVisible(false, true);
         } catch (Exception ignored) {
             overlay = null;
         }
@@ -499,7 +498,7 @@ final class GuardSession extends android.content.ContextWrapper {
         } catch (Exception ignored) {
         }
         overlay = null;
-        if (orb != null) orb.setSuppressed(false);
+        OrbController.guardVisible(false, false);
     }
 
     private int dp(int value) {
