@@ -141,6 +141,7 @@ public final class MainActivity extends Activity {
         GuardProbe.visible(true);
         FloatingRabbitService.sync(this, preferences);
         HandsLink.connect(this);
+        ShizukuShell.connect(this);
         if (guardStatus != null) refreshStatus();
         healthUi.removeCallbacks(updateService);
         updateService.run();
@@ -294,7 +295,7 @@ public final class MainActivity extends Activity {
         LinearLayout handsCard = card(false);
         handsDetail = text("", 14, MINT);
         handsCard.addView(handsDetail);
-        handsCard.addView(text("帮手是单独装的小 app，只有无障碍。要它干活得同时开着 ② 看屏幕。", 13, MUTED), topMargin(6));
+        handsCard.addView(text("有两种手：帮手小 app 活着就用它；被系统删了就自动改用 Shizuku 点（输中文只有帮手行）。都得同时开着 ② 看屏幕。", 13, MUTED), topMargin(6));
         handsEnable = button("用 Shizuku 一键开帮手", true);
         handsEnable.setOnClickListener(v -> enableHands(0));
         handsCard.addView(handsEnable, topMargin(12));
@@ -633,13 +634,13 @@ public final class MainActivity extends Activity {
 
     private void renderHands() {
         if (handsDetail == null) return;
-        boolean ready = HandsLink.ready();
+        boolean ready = HandsLink.ready() || ShizukuShell.ready();
         String state = HandsLink.state(this);
         if (ready && !ProjectionService.running()) state += " · 开着 ② 看屏幕时才会动";
         handsDetail.setText(state);
         handsDetail.setTextColor(ready ? MINT : Color.rgb(255, 197, 143));
-        handsEnable.setText(ready ? "帮手已就绪" : "用 Shizuku 一键开帮手");
-        handsEnable.setEnabled(!ready);
+        handsEnable.setText(HandsLink.ready() ? "帮手已就绪" : "用 Shizuku 一键开帮手");
+        handsEnable.setEnabled(!HandsLink.ready());
     }
 
     /** Appends 兔酱帮手 to the system accessibility list via Shizuku, keeping everything else. */

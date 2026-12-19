@@ -75,8 +75,9 @@ final class HandsLink {
     }
 
     static String state(Context context) {
-        if (!installed(context)) return "没装兔酱帮手";
+        if (!installed(context)) return ShizukuShell.ready() ? "用 Shizuku 帮你点（没装帮手也行）" : "没装兔酱帮手，Shizuku 也没连上";
         if (ready()) return "已连上，可以帮你点";
+        if (ShizukuShell.ready()) return "帮手没在跑，改用 Shizuku 帮你点（和 Operit 一样）";
         if (!listed(context)) return "兔酱帮手的无障碍没开";
         return hands == null ? "无障碍已开，正在连接" : "无障碍在名单里，但系统还没启动它";
     }

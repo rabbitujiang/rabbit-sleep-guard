@@ -123,7 +123,7 @@ public final class ScreenShareController {
                     if (projection != null && request.has("kind") && !imageOnly(request)) {
                         busy = true;
                         String kind = request.optString("kind");
-                        if (!HandsLink.ready()) failure(request.optString("id"), "accessibility_required_for_controls");
+                        if (!HandsLink.ready() && !ShellOperator.ready()) failure(request.optString("id"), "accessibility_required_for_controls");
                         else if ("steps".equals(kind)) handsSteps(request, current);
                         else if ("action".equals(kind)) handsAction(request, current);
                         else failure(request.optString("id"), "unknown_kind");
@@ -296,7 +296,7 @@ public final class ScreenShareController {
         JSONArray list = request.optJSONArray("steps");
         String who = viewerName(request.optString("viewer"));
         Toast.makeText(service, list != null && list.length() > 0 ? who + "正在帮你操作手机" : who + "正在读屏幕", Toast.LENGTH_SHORT).show();
-        HandsLink.steps(list, request.optBoolean("image"), (results, ui, jpeg) -> {
+        operate(list, request.optBoolean("image"), request, current, (results, ui, jpeg) -> {
             if (closed) return;
             if (!valid(request, current)) { busy = false; schedule(); return; }
             if (ui == null) { String note = HandsLink.firstNote(results); failure(id, "hands: " + (note == null ? "no_result" : note)); return; }
@@ -305,6 +305,30 @@ public final class ScreenShareController {
             network.execute(() -> {
                 if (valid(request, current)) exchange("/api/device/screen/result", body);
                 main.post(() -> { busy = false; schedule(); });
+            });
+        });
+    }
+
+    /** 兔酱帮手 when it is alive; otherwise Operit-style Shizuku shell, with the picture from projection. */
+    private void operate(JSONArray list, boolean image, JSONObject request, long current, HandsLink.Done done) {
+        if (HandsLink.ready()) { HandsLink.steps(list, image, done); return; }
+        new ShellOperator(service, () -> valid(request, current)).run(list, (results, ui, ignored) -> {
+            if (!image || ui == null || projection == null) { done.finish(results, ui, null); return; }
+            projection.capture(frame -> {
+                String jpeg = null;
+                if (frame != null) {
+                    try {
+                        float ratio = Math.min(1f, 1000f / Math.max(frame.getWidth(), frame.getHeight()));
+                        Bitmap scaled = Bitmap.createScaledBitmap(frame, Math.max(1, Math.round(frame.getWidth() * ratio)),
+                                Math.max(1, Math.round(frame.getHeight() * ratio)), true);
+                        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 70, bytes);
+                        jpeg = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
+                        if (scaled != frame) scaled.recycle();
+                    } catch (Exception ignoredError) { }
+                    frame.recycle();
+                }
+                done.finish(results, ui, jpeg);
             });
         });
     }
@@ -328,7 +352,7 @@ public final class ScreenShareController {
             }
         } catch (Exception bad) { failure(id, "action_failed"); return; }
         Toast.makeText(service, viewerName(request.optString("viewer")) + "正在帮你操作手机", Toast.LENGTH_SHORT).show();
-        HandsLink.steps(new JSONArray().put(step), false, (results, ui, jpeg) -> {
+        operate(new JSONArray().put(step), false, request, current, (results, ui, jpeg) -> {
             if (closed) return;
             if (!valid(request, current)) { busy = false; schedule(); return; }
             String note = HandsLink.firstNote(results);
