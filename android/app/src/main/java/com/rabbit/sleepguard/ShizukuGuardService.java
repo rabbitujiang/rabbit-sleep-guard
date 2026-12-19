@@ -172,9 +172,8 @@ public final class ShizukuGuardService extends Service {
         api.blocked(appName, packageName, "android_shizuku", result -> main.post(() -> {
             inFlight = false;
             if (result.requestOk && result.active && !result.ignored) {
-                enforce(packageName, appName, result.attempts, result.unlocksRevoked);
                 GuardNotification.showActive(this, result.attempts);
-                GuardNotification.caught(this, appName, result.attempts);
+                enforce(packageName, appName, result.attempts, result.unlocksRevoked);
             } else if (!result.requestOk && preferences.cachedActive()) {
                 int attempts = Math.max(1, preferences.attempts() + 1);
                 enforce(packageName, appName, attempts, preferences.unlocksRevoked());
@@ -184,18 +183,35 @@ public final class ShizukuGuardService extends Service {
 
     private void enforce(String packageName, String appName, int attempts, boolean revoked) {
         preferences.showGuardPage(appName);
-        String page = "am start -n " + getPackageName() + "/" + ShizukuGuardActivity.class.getName()
-                + " --ei attempts " + attempts + " --ez revoked " + revoked;
-        if (ShizukuShell.ready()) {
-            ShizukuShell.run("am force-stop " + ShizukuShell.quote(packageName) + "; " + page, null);
-        } else {
-            // Without shell access Android may refuse this background start; try anyway.
-            try {
-                startActivity(ShizukuGuardActivity.intent(this, attempts, revoked));
-            } catch (RuntimeException error) {
-                CrashLog.caught(this, "guardPageFallback", error);
-            }
+        if (!ShizukuShell.ready()) {
+            enforceFallback(appName, attempts, revoked, "Shizuku 未连接");
+            return;
         }
+        String page = "am start -W -n " + getPackageName() + "/" + ShizukuGuardActivity.class.getName()
+                + " --ei attempts " + attempts + " --ez revoked " + revoked;
+        // Each step must succeed; the receipt only claims a catch that really happened.
+        String command = "am force-stop " + ShizukuShell.quote(packageName) + " && " + page;
+        ShizukuShell.run(command, (ok, output) -> main.post(() -> {
+            if (ok && output != null && !output.contains("Error")) {
+                GuardNotification.caught(this, appName, attempts);
+            } else {
+                enforceFallback(appName, attempts, revoked, "Shizuku 命令失败");
+                CrashLog.caught(this, "shizukuEnforce",
+                        new IllegalStateException(String.valueOf(output).trim()));
+            }
+        }));
+    }
+
+    /** Without shell access Android may refuse this background start; say so honestly. */
+    private void enforceFallback(String appName, int attempts, boolean revoked, String reason) {
+        try {
+            startActivity(ShizukuGuardActivity.intent(this, attempts, revoked));
+        } catch (RuntimeException error) {
+            CrashLog.caught(this, "guardPageFallback", error);
+        }
+        getSystemService(NotificationManager.class).notify(NOTE_ID,
+                notification("没能关掉“" + appName + "”：" + reason));
+        shownState = ShizukuShell.state();
     }
 
     private String appLabel(String packageName) {
