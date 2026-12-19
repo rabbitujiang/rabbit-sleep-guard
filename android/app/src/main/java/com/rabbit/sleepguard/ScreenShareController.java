@@ -45,6 +45,7 @@ public final class ScreenShareController {
 
     private void preferenceChanged(SharedPreferences prefs, String key) {
         if ("screen_share_enabled".equals(key)) main.post(() -> {
+            if (closed) return;
             generation++;
             GuardNotification.screenSharing(service, preferences.screenSharing());
             main.removeCallbacks(tick);

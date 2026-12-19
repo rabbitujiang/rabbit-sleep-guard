@@ -12,6 +12,29 @@ import java.util.Locale;
 /** Local only. Never infer a live system bind from a previous process or a server heartbeat. */
 final class GuardHealth {
     private static boolean connected;
+    private static boolean ready;
+    private static String stage = "";
+    private static long since;
+
+    static boolean ready() { return connected && ready; }
+
+    static void phase(String label, boolean canGuard) {
+        stage = label;
+        ready = canGuard;
+    }
+
+    static void attached(Context context) {
+        since = android.os.SystemClock.elapsedRealtime();
+        phase("轻量连接", false);
+        record(context, stage, true);
+    }
+
+    static void detached(Context context, String event) {
+        long ms = android.os.SystemClock.elapsedRealtime() - since;
+        String suffix = connected ? " · " + stage + " · " + ms + " ms" : "";
+        phase("", false);
+        record(context, event + suffix, false);
+    }
     private static final String FILE = "guard_health_v1";
 
     private GuardHealth() {}
@@ -37,7 +60,7 @@ final class GuardHealth {
     }
 
     static String status(Context context) {
-        if (connected) return "无障碍已连接";
+        if (connected) return "无障碍已连接 · " + stage;
         try {
             String enabled = Settings.Secure.getString(context.getContentResolver(),
                     Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);

@@ -34,6 +34,9 @@
 
         <activity android:name=".UsageActivity" android:exported="false" />
 
+        <!-- Same process, no public binder and no independently started service. -->
+        <service android:name=".GuardRuntimeService" android:exported="false" />
+
         <service
             android:name=".GuardAccessibilityService"
             android:description="@string/accessibility_description"

@@ -240,7 +240,7 @@ public final class MainActivity extends Activity {
 
         addSectionTitle(root, "执行权限");
         LinearLayout permissions = card(false);
-        TextView permissionHint = text("无障碍服务负责识别受限应用，并在状态变化时及时上报。", 14, MUTED);
+        TextView permissionHint = text("连接后分段启动，悬浮兔子约 12 秒后显示。若很快断开，请查看上方的阶段记录。", 14, MUTED);
         permissions.addView(permissionHint);
         Button accessibility = button("打开无障碍设置", true);
         accessibility.setOnClickListener(view -> {
@@ -463,12 +463,12 @@ public final class MainActivity extends Activity {
     }
 
     private void renderService() {
-        boolean live = GuardHealth.connected();
+        boolean live = GuardHealth.ready();
         guardStatus.setText(!guardActive ? "未开启" : live ? "守卫中" : "待连接");
         guardStatus.setBackground(chipDrawable(guardActive && live));
         serviceDetail.setTextColor(live ? MINT : Color.rgb(255, 197, 143));
         serviceDetail.setText(GuardHealth.status(this)
-                + (live ? "" : " · 自动拦截不可用\n" + GuardHealth.events(this)));
+                + (live ? "" : " · 暂不能自动拦截\n" + GuardHealth.events(this)));
     }
 
     private void renderRemote(GuardApiClient.Result result) {
@@ -501,8 +501,8 @@ public final class MainActivity extends Activity {
         GuardApiClient.Callback callback = result -> runOnUiThread(() -> {
             if (result.requestOk) {
                 renderRemote(result);
-                toast(!start ? "守卫已结束" : GuardHealth.connected()
-                        ? "今晚的守卫已开启" : "守卫已登记，无障碍未连接，暂不能拦截");
+                toast(!start ? "守卫已结束" : GuardHealth.ready()
+                        ? "今晚的守卫已开启" : "守卫已登记，等待自动拦截就绪");
             } else {
                 toast("操作失败：" + result.error);
             }
