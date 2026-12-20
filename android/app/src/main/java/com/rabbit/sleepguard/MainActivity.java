@@ -134,6 +134,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         FloatingRabbitService.sync(this, preferences);
         HandsLink.setUiVisible(this, true);
+        OperitLink.setUiVisible(this, true);
         ShizukuShell.connect(this);
         if (guardStatus != null) refreshStatus();
         healthUi.removeCallbacks(updateService);
@@ -149,6 +150,7 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         healthUi.removeCallbacks(updateService);
         HandsLink.setUiVisible(this, false);
+        OperitLink.setUiVisible(this, false);
         super.onPause();
     }
 
@@ -248,7 +250,7 @@ public final class MainActivity extends Activity {
         usage.setOnClickListener(view -> startActivity(new Intent(this, UsageActivity.class)));
         root.addView(usage, topMargin(14));
 
-        TextView map = text("兔酱本体不申请无障碍。仅在需要帮手代操作时，才需要开启「兔酱帮手」的无障碍服务。", 13, MUTED);
+        TextView map = text("兔酱本体不申请无障碍。代操作可直接借道已开启的 Operit 无障碍插件，或使用兔酱帮手。", 13, MUTED);
         root.addView(map, topMargin(22));
 
         // ① Guard via Shizuku
@@ -283,18 +285,24 @@ public final class MainActivity extends Activity {
         shareCard.addView(text("点了系统会弹窗，选允许。伴侣每看一次都会提示。熄屏或点停止就断开，下次要再点一次。", 13, MUTED), topMargin(6));
         root.addView(shareCard, topMargin(10));
 
-        // ③ Controls via the separate helper app
-        addSectionTitle(root, "③ 帮你点手机 · 兔酱帮手");
+        // ③ Controls via Operit accessibility provider or Rabbit Hands
+        addSectionTitle(root, "③ 帮你点手机 · 无障碍桥接");
         LinearLayout handsCard = card(false);
         handsDetail = text("", 14, MINT);
         handsCard.addView(handsDetail);
-        handsCard.addView(text("请在系统无障碍设置中开启「兔酱帮手」。需要先开 ② 看屏幕才能代操作。Shizuku 备用模式不支持中文输入。", 13, MUTED), topMargin(6));
-        Button handsEnable = button("打开帮手 · 查看连接记录", true);
+        handsCard.addView(text("已支持自动借道手机上开着的 Operit 无障碍插件（可直接点屏幕与输中文，无需再开兔酱帮手）。需要先开 ② 看屏幕。", 13, MUTED), topMargin(6));
+        Button handsEnable = button(OperitLink.installed(this) ? "打开 Operit 无障碍插件" : "打开帮手 · 查看连接记录", true);
         handsEnable.setOnClickListener(v -> {
+            if (OperitLink.installed(this)) {
+                try {
+                    startActivity(new Intent().setClassName(OperitLink.PACKAGE, OperitLink.MAIN_ACTIVITY));
+                    return;
+                } catch (RuntimeException ignored) { }
+            }
             try {
                 startActivity(new Intent().setClassName(HandsLink.PACKAGE, HandsLink.PACKAGE + ".HandsActivity"));
             } catch (RuntimeException missing) {
-                toast("请安装或更新兔酱帮手至 1.1.0 以上");
+                toast("未找到可用的无障碍插件页面");
             }
         });
         handsCard.addView(handsEnable, topMargin(12));
@@ -583,8 +591,18 @@ public final class MainActivity extends Activity {
 
     private void renderHands() {
         if (handsDetail == null) return;
-        boolean ready = HandsLink.ready();
-        String state = HandsLink.state(this, ready);
+        boolean handsReady = HandsLink.ready();
+        boolean operitInstalled = OperitLink.installed(this);
+        boolean operitReady = !handsReady && operitInstalled && OperitLink.ready();
+        boolean ready = handsReady || operitReady;
+        String state;
+        if (handsReady) {
+            state = HandsLink.state(this, true);
+        } else if (operitInstalled) {
+            state = OperitLink.state(this, operitReady);
+        } else {
+            state = HandsLink.state(this, false);
+        }
         if (!ready) state += ShizukuShell.ready() ? "\n备用：Shizuku 可用" : "\n备用：Shizuku 未连接";
         if (!ProjectionService.running()) state += "\n系统共享未开启";
         handsDetail.setText(state);

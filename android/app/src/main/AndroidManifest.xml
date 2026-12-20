@@ -14,7 +14,11 @@
     <queries>
         <package android:name="com.vivo.familycare.local" />
         <package android:name="com.rabbit.sleepguard.hands" />
+        <package android:name="com.ai.assistance.operit.provider" />
         <provider android:authorities="com.vivo.familycare.local.TimeManagerAppProvider" />
+        <intent>
+            <action android:name="com.ai.assistance.operit.provider.IAccessibilityProvider" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

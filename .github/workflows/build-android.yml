@@ -44,6 +44,11 @@ jobs:
           mkdir -p /tmp/event-usage-tests
           javac -d /tmp/event-usage-tests android/app/src/main/java/com/rabbit/sleepguard/EventAccounting.java android/tests/EventAccountingTest.java
           java -cp /tmp/event-usage-tests EventAccountingTest
+      - name: Test Operit accessibility XML bridge
+        run: |
+          mkdir -p /tmp/operit-xml-tests
+          javac -d /tmp/operit-xml-tests android/app/src/main/java/com/rabbit/sleepguard/OperitXml.java android/tests/OperitXmlTest.java
+          java -cp /tmp/operit-xml-tests OperitXmlTest
       - name: Build signed release APK
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/rabbit-sleep-guard-release.jks

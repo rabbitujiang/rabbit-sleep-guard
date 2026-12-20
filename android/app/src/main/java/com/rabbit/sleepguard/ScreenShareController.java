@@ -123,7 +123,7 @@ public final class ScreenShareController {
                     if (projection != null && request.has("kind") && !imageOnly(request)) {
                         busy = true;
                         String kind = request.optString("kind");
-                        if (!HandsLink.canAttempt(service) && !ShellOperator.ready()) failure(request.optString("id"), "accessibility_required_for_controls");
+                        if (!HandsLink.canAttempt(service) && !OperitLink.canAttempt(service) && !ShellOperator.ready()) failure(request.optString("id"), "accessibility_required_for_controls");
                         else if ("steps".equals(kind)) handsSteps(request, current);
                         else if ("action".equals(kind)) handsAction(request, current);
                         else failure(request.optString("id"), "unknown_kind");
@@ -309,7 +309,7 @@ public final class ScreenShareController {
         });
     }
 
-    /** 兔酱帮手 on demand when it is alive; otherwise Operit-style Shizuku shell, with the picture from projection. */
+    /** 兔酱帮手 first; then standalone Operit accessibility bridge; finally Shizuku shell fallback. */
     private void operate(JSONArray list, boolean image, JSONObject request, long current, HandsLink.Done done) {
         if (!valid(request, current)) { done.finish(new JSONArray(), null, null); return; }
         // The helper process may die before replying. Never leave polling busy indefinitely.
@@ -324,6 +324,7 @@ public final class ScreenShareController {
             @Override public void run() {
                 if (closed || finished || current != generation) return;
                 HandsLink.cancel();
+                OperitLink.cancel();
                 finish(new JSONArray().put(object("ok", false, "note", "帮手响应超时")), null, null);
             }
         }
@@ -335,35 +336,49 @@ public final class ScreenShareController {
                 reply.finish(results, ui, jpeg);
                 return;
             }
-            main.removeCallbacks(reply);
-            if (!ShellOperator.ready()) {
-                done.finish(new JSONArray().put(object("ok", false, "note", "兔酱帮手未连接且 Shizuku 不可用")), null, null);
-                return;
+            OperitLink.trySteps(service, list, () -> !reply.finished && valid(request, current),
+                    (operitHandled, operitResults, operitUi, ignoredJpeg) -> {
+                        if (reply.finished) return;
+                        if (operitHandled) {
+                            attachProjectionFrame(image, operitResults, operitUi, reply);
+                            return;
+                        }
+                        main.removeCallbacks(reply);
+                        if (!ShellOperator.ready()) {
+                            done.finish(new JSONArray().put(object("ok", false, "note", "无障碍插件未开启且 Shizuku 不可用")), null, null);
+                            return;
+                        }
+                        runShellFallback(list, image, request, current, done);
+                    });
+        });
+    }
+
+    private void attachProjectionFrame(boolean image, JSONArray results, JSONObject ui, HandsLink.Done done) {
+        if (!image || ui == null || projection == null) {
+            done.finish(results, ui, null);
+            return;
+        }
+        projection.capture(frame -> {
+            String jpeg = null;
+            if (frame != null) {
+                try {
+                    float ratio = Math.min(1f, 1000f / Math.max(frame.getWidth(), frame.getHeight()));
+                    Bitmap scaled = Bitmap.createScaledBitmap(frame, Math.max(1, Math.round(frame.getWidth() * ratio)),
+                            Math.max(1, Math.round(frame.getHeight() * ratio)), true);
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 70, bytes);
+                    jpeg = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
+                    if (scaled != frame) scaled.recycle();
+                } catch (Exception ignoredError) { }
+                frame.recycle();
             }
-            runShellFallback(list, image, request, current, done);
+            done.finish(results, ui, jpeg);
         });
     }
 
     private void runShellFallback(JSONArray list, boolean image, JSONObject request, long current, HandsLink.Done done) {
-        new ShellOperator(service, () -> valid(request, current)).run(list, (results, ui, ignored) -> {
-            if (!image || ui == null || projection == null) { done.finish(results, ui, null); return; }
-            projection.capture(frame -> {
-                String jpeg = null;
-                if (frame != null) {
-                    try {
-                        float ratio = Math.min(1f, 1000f / Math.max(frame.getWidth(), frame.getHeight()));
-                        Bitmap scaled = Bitmap.createScaledBitmap(frame, Math.max(1, Math.round(frame.getWidth() * ratio)),
-                                Math.max(1, Math.round(frame.getHeight() * ratio)), true);
-                        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 70, bytes);
-                        jpeg = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
-                        if (scaled != frame) scaled.recycle();
-                    } catch (Exception ignoredError) { }
-                    frame.recycle();
-                }
-                done.finish(results, ui, jpeg);
-            });
-        });
+        new ShellOperator(service, () -> valid(request, current)).run(list,
+                (results, ui, ignored) -> attachProjectionFrame(image, results, ui, done));
     }
 
     private void handsAction(JSONObject request, long current) {
@@ -456,7 +471,10 @@ public final class ScreenShareController {
 
     public void close() {
         closed = true; generation++;
-        if (projection != null) HandsLink.cancel();
+        if (projection != null) {
+            HandsLink.cancel();
+            OperitLink.cancel();
+        }
         main.removeCallbacks(tick);
         if (projection == null) {
             settings.unregisterOnSharedPreferenceChangeListener(listener);
