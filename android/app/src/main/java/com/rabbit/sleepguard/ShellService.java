@@ -6,9 +6,14 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /** Runs inside Shizuku's shell-uid process. No Context, no app state. */
 public final class ShellService extends IShellService.Stub {
+    private static final ScheduledExecutorService TIMEOUT = Executors.newSingleThreadScheduledExecutor();
     public ShellService() {}
 
     @Override public void destroy() {
@@ -38,8 +43,12 @@ public final class ShellService extends IShellService.Stub {
             ParcelFileDescriptor write = pipe[1];
             new Thread(() -> {
                 Process process = null;
+                ScheduledFuture<?> timeout = null;
                 try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(write)) {
                     process = new ProcessBuilder("screencap", "-p").start();
+                    // End a stuck writer as well as timing out the Android callback.
+                    Process child = process;
+                    timeout = TIMEOUT.schedule(() -> { child.destroyForcibly(); }, 5500, TimeUnit.MILLISECONDS);
                     try (InputStream in = process.getInputStream()) {
                         byte[] buffer = new byte[64 * 1024];
                         int n;
@@ -48,6 +57,7 @@ public final class ShellService extends IShellService.Stub {
                     process.waitFor();
                 } catch (Exception ignored) {
                 } finally {
+                    if (timeout != null) timeout.cancel(false);
                     if (process != null) process.destroy();
                 }
             }, "rabbit-screencap").start();

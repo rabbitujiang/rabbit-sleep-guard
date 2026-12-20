@@ -18,14 +18,35 @@ export class ScreenShareService {
   }
   status() {
     this.sweep();
-    return { ...this.device, available: this.device.enabled && this.device.available && this.now() - this.device.seen_at < 15000 };
+    const stale = this.now() - this.device.seen_at >= 15000;
+    const available = this.device.enabled && this.device.available && !stale;
+    const reason = !this.device.enabled ? 'share_stopped' : stale ? 'heartbeat_stale'
+      : available ? 'ready' : this.device.reason;
+    return { ...this.device, available, reason, reported_available: this.device.available,
+      reported_reason: this.device.available ? 'ready' : this.device.enabled ? this.device.reason : 'share_stopped' };
   }
   poll(body) {
     this.sweep();
-    this.device = { enabled: body.enabled === true, available: body.available === true, seen_at: this.now() };
+    const reason = ['screen_off', 'keyguard_locked', 'state_unknown'].includes(body.reason)
+      ? body.reason : 'screen_unavailable';
+    this.device = { enabled: body.enabled === true, available: body.available === true, seen_at: this.now(), reason };
     if (!this.device.enabled || !this.device.available) {
-      this.requests.clear();
+      // Drop all images, input and UI immediately. Preserve only a short-lived error for the waiter.
+      for (const [id, r] of this.requests) {
+        if (r.state === 'done') this.requests.delete(id);
+        else this.requests.set(id, { id, expires_at: r.expires_at, state: 'failed',
+          error: r.error ?? (this.device.enabled ? reason : 'share_stopped') });
+      }
       return { ok: true, request: null };
+    }
+    // New clients serialize polling and final replies. An idle poll after a claim means the
+    // poll response or both reply attempts were lost. Never replay a claimed phone action.
+    if (body.idle === true) {
+      for (const r of this.requests.values()) {
+        if (r.state !== 'capturing') continue;
+        r.state = 'failed';
+        r.error = r.stage ? 'result_not_received' : 'claim_unconfirmed';
+      }
     }
     const r = [...this.requests.values()].find(r => r.state === 'pending');
     if (r) r.state = 'capturing';
@@ -37,7 +58,9 @@ export class ScreenShareService {
   }
   request(viewer, action, batch) {
     if (!['codex', 'claude', 'agy'].includes(viewer)) return { ok: false, error: 'invalid_viewer' };
-    if (!this.status().available) return { ok: false, error: 'screen_sharing_unavailable', message: '请在手机开启“让我们看屏幕”，保持亮屏并解锁。' };
+    const status = this.status();
+    if (!status.available) return { ok: false, error: 'screen_sharing_unavailable', reason: status.reason,
+      message: status.reason === 'heartbeat_stale' ? '手机共享心跳已超过 15 秒未更新。' : '请在手机开启共享，保持亮屏并解锁。' };
     if ([...this.requests.values()].some(r => ['pending', 'capturing'].includes(r.state))) return { ok: false, error: 'capture_busy' };
     if (this.requests.size >= 6) return { ok: false, error: 'capture_rate_limit' };
     const r = { id: randomUUID(), viewer, state: 'pending', expires_at: this.now() + (batch ? 45000 : 25000) };
@@ -49,20 +72,24 @@ export class ScreenShareService {
   upload(body) {
     this.sweep();
     const r = this.requests.get(body.id);
-    if (!r || r.state !== 'capturing' || !this.status().available) return { ok: false, error: 'request_expired' };
+    if (!r || r.state !== 'capturing') return { ok: false, error: 'request_expired' };
+    // A delayed error is safe to accept. Progress is not a fresh unlock or a result.
+    if (['shizuku_capture', 'projection_capture', 'android_capture'].includes(body.stage)) {
+      r.stage = body.stage;
+      return { ok: true };
+    }
     if (typeof body.error === 'string') {
       r.state = 'failed'; r.error = body.error.slice(0, 100);
       return { ok: true };
     }
+    if (!this.status().available) return { ok: false, error: 'heartbeat_stale' };
     if (r.steps) {
       const ui = cleanUi(body.ui);
       if (body.done !== true || !ui) return { ok: false, error: 'invalid_steps_result' };
+      if (r.image && !validJpeg(body.data)) return { ok: false, error: 'invalid_jpeg' };
       r.results = Array.isArray(body.results) ? body.results.slice(0, 40).map(x => ({ ok: x?.ok === true, note: String(x?.note ?? '').slice(0, 160) })) : [];
       r.ui = ui;
-      if (typeof body.data === 'string' && body.data.length <= 2800000 && /^[A-Za-z0-9+/]+={0,2}$/.test(body.data)) {
-        const bytes = Buffer.from(body.data, 'base64');
-        if (bytes.length > 4 && bytes[0] === 255 && bytes[1] === 216) r.data = body.data;
-      }
+      if (r.image) r.data = body.data;
       r.state = 'done'; r.captured_at = new Date(this.now()).toISOString(); r.expires_at = this.now() + 60000;
       return { ok: true };
     }
@@ -71,10 +98,9 @@ export class ScreenShareService {
       r.state = 'done'; r.captured_at = new Date(this.now()).toISOString(); r.expires_at = this.now() + 60000;
       return { ok: true };
     }
-    if (typeof body.data !== 'string' || body.data.length > 2800000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(body.data)) return { ok: false, error: 'invalid_image' };
-    const bytes = Buffer.from(body.data, 'base64');
-    if (bytes.length < 4 || bytes[0] !== 255 || bytes[1] !== 216 || bytes[bytes.length - 2] !== 255 || bytes[bytes.length - 1] !== 217) return { ok: false, error: 'invalid_jpeg' };
-    r.state = 'done'; r.data = bytes.toString('base64'); r.captured_at = new Date(this.now()).toISOString();
+    if (typeof body.data !== 'string' || body.data.length > 2800000) return { ok: false, error: 'invalid_image' };
+    if (!validJpeg(body.data)) return { ok: false, error: 'invalid_jpeg' };
+    r.state = 'done'; r.data = body.data; r.captured_at = new Date(this.now()).toISOString();
     r.expires_at = this.now() + 60000;
     return { ok: true };
   }
@@ -113,7 +139,7 @@ export class ScreenShareService {
     const request = this.request(viewer, null, { steps, image });
     if (!request.ok) return { isError: true, content: [{ type: 'text', text: JSON.stringify(request) }] };
     const r = await this.wait(request.id);
-    if (!r || r.state !== 'done') return { isError: true, content: [{ type: 'text', text: r ? JSON.stringify({ error: r.error ?? r.state }) : '手机没有在时限内回话。请检查“让我们看屏幕”开关和无障碍服务。' }] };
+    if (!r || r.state !== 'done') return { isError: true, content: [{ type: 'text', text: r ? JSON.stringify({ error: r.error ?? r.state, stage: r.stage }) : '手机没有在时限内回话。请检查“让我们看屏幕”开关和无障碍服务。' }] };
     const text = describe(this.memoryOf(viewer), r, steps, this.now(), { error, full });
     const failed = error || r.results.some(x => !x.ok) || r.results.length < steps.length;
     const content = [{ type: 'text', text }];
@@ -141,12 +167,21 @@ export class ScreenShareService {
       }
       if (!r.ok || r.state === 'failed') {
         this.requests.delete(request.id);
-        return { isError: true, content: [{ type: 'text', text: JSON.stringify(r) }] };
+        return { isError: true, content: [{ type: 'text', text: JSON.stringify({error: r.error, stage: r.stage}) }] };
       }
     }
+    const last = this.requests.get(request.id);
     this.requests.delete(request.id);
-    return { isError: true, content: [{ type: 'text', text: '截图超时，没有取得当前画面。请检查手机共享开关和无障碍服务。' }] };
+    const error = last?.state === 'pending' ? 'device_did_not_poll'
+      : last?.stage ? 'capture_result_timeout' : 'device_reply_timeout';
+    return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error, stage: last?.stage }) }] };
   }
+}
+
+function validJpeg(data) {
+  if (typeof data !== 'string' || data.length > 2800000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return false;
+  const bytes = Buffer.from(data, 'base64');
+  return bytes.length >= 4 && bytes[0] === 255 && bytes[1] === 216 && bytes.at(-2) === 255 && bytes.at(-1) === 217;
 }
 
 const unit = v => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;

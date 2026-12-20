@@ -9,11 +9,11 @@ import android.graphics.BitmapFactory;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 
-import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import rikka.shizuku.Shizuku;
 
@@ -22,6 +22,8 @@ final class ShizukuShell {
     interface Done { void complete(boolean ok, String output); }
 
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
+    private static final ExecutorService FRAMES = Executors.newSingleThreadExecutor();
+    private static final AtomicBoolean reading = new AtomicBoolean();
     private static volatile IShellService service;
     private static boolean binding;
     private static Shizuku.UserServiceArgs args;
@@ -102,30 +104,33 @@ final class ShizukuShell {
         });
     }
 
-    interface Frame { void complete(Bitmap frame); }
+    interface Frame { void complete(Bitmap frame, String error); }
 
-    /** Operit-style `screencap` through Shizuku: no consent dialog, survives screen off. */
+    // Do not queue a delayed frame behind unrelated shell commands, or allocate multiple PNG copies.
     static void screenshot(Frame done) {
-        WORKER.execute(() -> {
-            IShellService shell = service;
+        IShellService shell = service;
+        if (shell == null) { done.complete(null, "shizuku_not_connected"); return; }
+        if (!reading.compareAndSet(false, true)) { done.complete(null, "shizuku_pipe_busy"); return; }
+        FRAMES.execute(() -> {
             Bitmap frame = null;
-            if (shell != null) {
-                try (ParcelFileDescriptor read = shell.screenshot()) {
-                    if (read != null) {
-                        ByteArrayOutputStream bytes = new ByteArrayOutputStream(1 << 20);
-                        try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(read.dup())) {
-                            byte[] buffer = new byte[64 * 1024];
-                            int n;
-                            while ((n = in.read(buffer)) > 0 && bytes.size() < 40 * 1024 * 1024) bytes.write(buffer, 0, n);
-                        }
-                        byte[] png = bytes.toByteArray();
-                        if (png.length > 0) frame = BitmapFactory.decodeByteArray(png, 0, png.length);
+            String error = "shizuku_pipe_unavailable";
+            try {
+                ParcelFileDescriptor read = shell.screenshot();
+                if (read != null) {
+                    try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(read)) {
+                        frame = BitmapFactory.decodeStream(in);
+                        error = frame == null ? "shizuku_decode_failed" : null;
                     }
-                } catch (Exception error) {
-                    service = null;
                 }
-            }
-            done.complete(frame);
+            } catch (android.os.RemoteException disconnected) {
+                if (service == shell) service = null;
+                error = "shizuku_disconnected";
+            } catch (Exception | OutOfMemoryError failed) {
+                if (frame != null) frame.recycle();
+                frame = null;
+                error = "shizuku_read_failed";
+            } finally { reading.set(false); }
+            done.complete(frame, error);
         });
     }
 

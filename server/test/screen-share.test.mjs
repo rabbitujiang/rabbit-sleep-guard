@@ -38,8 +38,10 @@ test('disabling or locking cancels requests and uploaded images', () => {
   assert.equal(s.result(r.id).ok, false);
   s.poll({enabled:true,available:true});
   r = s.request('agy');
-  s.poll({enabled:true,available:false});
-  assert.equal(s.result(r.id).ok, false);
+  s.poll({enabled:true,available:false,reason:'keyguard_locked'});
+  assert.equal(s.result(r.id).state, 'failed');
+  assert.equal(s.result(r.id).error, 'keyguard_locked');
+  assert.equal(s.upload({id:r.id,data}).ok, false);
 });
 test('request expiry, image limits and Android errors', () => {
   let now = 1;
@@ -150,5 +152,73 @@ test('helper: keep valid view IDs on numbered actions only; ignore malformed met
   assert.deepEqual(next.steps.map(x => x.view_id), ['example:id/search', 'example:id/go', 'example:id/go', undefined, undefined]);
   s.upload({ id: next.id, done: true, ui, results: next.steps.map(() => ({ ok: true })) });
   await pending;
+  s.close();
+});
+
+test('stale heartbeat is not a lock; late errors still reach the waiter, never late images', () => {
+  let now = 100000;
+  const s = new ScreenShareService(() => now);
+  const ready = {enabled:true, available:true};
+  s.poll(ready);
+  const {id} = s.request('codex');
+  s.poll(ready);
+  assert.ok(s.upload({id,stage:'shizuku_capture'}).ok);
+  assert.equal(s.result(id).state,'capturing');
+  now += 15000;
+  assert.equal(s.status().reason, 'heartbeat_stale');
+  assert.equal(s.upload({id,data}).error,'heartbeat_stale');
+  assert.ok(s.upload({id,error:'shizuku_frame_timeout'}).ok);
+  s.poll({enabled:true,available:false,reason:'screen_off'});
+  assert.equal(s.request('codex').reason, 'screen_off');
+  assert.equal(s.result(id).error,'shizuku_frame_timeout');
+  assert.equal(s.result(id).data,undefined);
+  s.poll(ready);
+  assert.equal(s.status().reason,'ready');
+  s.close();
+});
+
+test('stop during capture drops UI and input, returns only a cancellation', async () => {
+  const s = new ScreenShareService();
+  const ready = {enabled:true,available:true};
+  s.poll(ready);
+  const pending = s.act('codex',{type:'type_text',text:'private'});
+  const {id} = s.poll(ready).request;
+  s.poll({enabled:false,available:false});
+  assert.equal(s.result(id).action,undefined);
+  assert.equal(s.upload({id,done:true}).ok,false);
+  const result = await pending;
+  assert.equal(result.isError,true);
+  assert.deepEqual(JSON.parse(result.content[0].text), {error:'share_stopped'});
+  s.close();
+});
+
+test('requested image cannot silently succeed without a JPEG; an error completes it once', async () => {
+  const s = new ScreenShareService();
+  const ready = {enabled:true,available:true};
+  s.poll(ready);
+  const pending = s.look('codex',{image:true});
+  const {id} = s.poll(ready).request;
+  const body = {id,done:true,results:[],ui:{width:1,height:1,elements:[]}};
+  assert.equal(s.upload(body).error,'invalid_jpeg');
+  assert.ok(s.upload({id,error:'projection_frame_unavailable'}).ok);
+  assert.equal(s.upload({...body,data}).ok,false);
+  assert.match((await pending).content[0].text,/projection_frame_unavailable/);
+  s.close();
+});
+
+test('next idle poll resolves a lost claim or lost upload, without replaying a request', async () => {
+  const s = new ScreenShareService();
+  const ready = {enabled:true, available:true, idle:true};
+  s.poll(ready);
+  for (const started of [false,true]) {
+    const pending = s.capture('codex');
+    const {id} = s.poll(ready).request;
+    if (started) assert.ok(s.upload({id,stage:'shizuku_capture'}).ok);
+    assert.equal(s.poll(ready).request, null);
+    assert.equal(s.upload({id,data}).ok,false);
+    const result = await pending;
+    assert.equal(result.isError,true);
+    assert.equal(JSON.parse(result.content[0].text).error, started ? 'result_not_received' : 'claim_unconfirmed');
+  }
   s.close();
 });

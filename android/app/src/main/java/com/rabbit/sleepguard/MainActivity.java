@@ -133,7 +133,6 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         FloatingRabbitService.sync(this, preferences);
-        HandsLink.setUiVisible(this, true);
         OperitLink.setUiVisible(this, true);
         ShizukuShell.connect(this);
         ProjectionService.resume(this);
@@ -150,7 +149,6 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         healthUi.removeCallbacks(updateService);
-        HandsLink.setUiVisible(this, false);
         OperitLink.setUiVisible(this, false);
         super.onPause();
     }
@@ -283,27 +281,21 @@ public final class MainActivity extends Activity {
         shareCard.addView(projectionButton);
         projectionDetail = text("", 13, MINT);
         shareCard.addView(projectionDetail, topMargin(8));
-        shareCard.addView(text("点了系统会弹窗，选允许。伴侣每看一次都会提示。熄屏或点停止就断开，下次要再点一次。", 13, MUTED), topMargin(6));
+        shareCard.addView(text("每次看屏幕都会提示。Shizuku 模式锁屏暂停，解锁后恢复；系统授权模式熄屏结束。点停止可结束共享。", 13, MUTED), topMargin(6));
         root.addView(shareCard, topMargin(10));
 
-        // ③ Controls via Operit accessibility provider or Rabbit Hands
+        // ③ Controls via Operit accessibility provider or Shizuku
         addSectionTitle(root, "③ 帮你点手机 · 无障碍桥接");
         LinearLayout handsCard = card(false);
         handsDetail = text("", 14, MINT);
         handsCard.addView(handsDetail);
         handsCard.addView(text("已支持自动借道手机上开着的 Operit 无障碍插件（可直接点屏幕与输中文，无需再开兔酱帮手）。需要先开 ② 看屏幕。", 13, MUTED), topMargin(6));
-        Button handsEnable = button(OperitLink.installed(this) ? "打开 Operit 无障碍插件" : "打开帮手 · 查看连接记录", true);
+        Button handsEnable = button("打开 Operit 无障碍插件", true);
         handsEnable.setOnClickListener(v -> {
-            if (OperitLink.installed(this)) {
-                try {
-                    startActivity(new Intent().setClassName(OperitLink.PACKAGE, OperitLink.MAIN_ACTIVITY));
-                    return;
-                } catch (RuntimeException ignored) { }
-            }
             try {
-                startActivity(new Intent().setClassName(HandsLink.PACKAGE, HandsLink.PACKAGE + ".HandsActivity"));
+                startActivity(new Intent().setClassName(OperitLink.PACKAGE, OperitLink.MAIN_ACTIVITY));
             } catch (RuntimeException missing) {
-                toast("未找到可用的无障碍插件页面");
+                toast("未找到 Operit 无障碍插件页面");
             }
         });
         handsCard.addView(handsEnable, topMargin(12));
@@ -567,8 +559,8 @@ public final class MainActivity extends Activity {
         projectionButton.setText(active ? "停止共享屏幕" : "开始共享屏幕");
         projectionButton.setEnabled(Build.VERSION.SDK_INT >= 30);
         projectionDetail.setText(Build.VERSION.SDK_INT < 30 ? "看屏幕需要 Android 11 或以上"
-                : active && ProjectionService.shellMode() ? "共享中（Shizuku）· 锁屏不断，解锁就能看"
-                : active ? "共享中（系统授权）· 熄屏会断，开 Shizuku 后重开就不断了"
+                : active && ProjectionService.shellMode() ? "共享中（Shizuku）· 锁屏暂停，解锁恢复\n" + ProjectionService.detail()
+                : active ? "共享中（系统授权）· 熄屏结束\n" + ProjectionService.detail()
                 : ShizukuShell.granted() ? "没开 · 点上面按钮开始，走 Shizuku 不用授权"
                 : "没开 · 点上面按钮开始");
     }
@@ -603,18 +595,8 @@ public final class MainActivity extends Activity {
 
     private void renderHands() {
         if (handsDetail == null) return;
-        boolean handsReady = HandsLink.ready();
-        boolean operitInstalled = OperitLink.installed(this);
-        boolean operitReady = !handsReady && operitInstalled && OperitLink.ready();
-        boolean ready = handsReady || operitReady;
-        String state;
-        if (handsReady) {
-            state = HandsLink.state(this, true);
-        } else if (operitInstalled) {
-            state = OperitLink.state(this, operitReady);
-        } else {
-            state = HandsLink.state(this, false);
-        }
+        boolean ready = OperitLink.installed(this) && OperitLink.ready();
+        String state = OperitLink.state(this, ready);
         if (!ready) state += ShizukuShell.ready() ? "\n备用：Shizuku 可用" : "\n备用：Shizuku 未连接";
         if (!ProjectionService.running()) state += "\n系统共享未开启";
         handsDetail.setText(state);

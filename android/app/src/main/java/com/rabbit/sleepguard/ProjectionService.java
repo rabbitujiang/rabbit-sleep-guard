@@ -39,9 +39,12 @@ public final class ProjectionService extends Service {
     private FrameCallback pending;
     /** True when frames come from Shizuku `screencap`: no MediaProjection, no end on screen off. */
     private boolean shell;
-    private final Runnable timeout = () -> finishFrame(null);
+    private final Runnable timeout = () -> finishFrame(null, shell ? "shizuku_frame_timeout" : "projection_frame_timeout");
     private final BroadcastReceiver off = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) { end(); }
+        @Override public void onReceive(Context context, Intent intent) {
+            if (!shell) { end(); return; }
+            if (controller != null) controller.screenChanged(Intent.ACTION_SCREEN_OFF.equals(intent.getAction()));
+        }
     };
     private final MediaProjection.Callback callback = new MediaProjection.Callback() {
         @Override public void onStop() { end(); }
@@ -61,10 +64,14 @@ public final class ProjectionService extends Service {
         }
     };
 
-    interface FrameCallback { void complete(Bitmap frame); }
+    interface FrameCallback { void complete(Bitmap frame, String error); }
 
     static boolean running() { return active != null; }
-    static boolean shellMode() { return active != null && active.shell; }
+    static boolean shellMode() { ProjectionService s = active; return s != null && s.shell; }
+    static String detail() {
+        ProjectionService s = active;
+        return s == null || s.controller == null ? "" : s.controller.detail();
+    }
     static void stop() { if (active != null) active.end(); }
 
     static void start(Context context, Intent grant) {
@@ -113,11 +120,17 @@ public final class ProjectionService extends Service {
                 prefs.setScreenSharing(false); // The legacy control path must not inherit this grant.
                 prefs.setShellSharing(true);
                 ShizukuShell.connect(this);
+                IntentFilter changes = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+                changes.addAction(Intent.ACTION_SCREEN_ON);
+                changes.addAction(Intent.ACTION_USER_PRESENT);
+                if (Build.VERSION.SDK_INT >= 33) registerReceiver(off, changes, Context.RECEIVER_NOT_EXPORTED);
+                else registerReceiver(off, changes);
+                registered = true;
                 controller = new ScreenShareController(this, prefs);
                 return START_NOT_STICKY;
             }
             GuardNotification.foreground(this, NOTE, "系统屏幕共享中",
-                    "伴侣可按需看屏幕；开了兔酱帮手还能帮你点 · 熄屏结束", ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION, stop);
+                    "伴侣可按需看屏幕；可用 Operit 插件帮你点 · 熄屏结束", ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION, stop);
             projection = getSystemService(MediaProjectionManager.class)
                     .getMediaProjection(Activity.RESULT_OK, grant);
             projection.registerCallback(callback, main);
@@ -145,13 +158,13 @@ public final class ProjectionService extends Service {
     }
 
     void capture(FrameCallback done) {
-        if (active != this || pending != null) { done.complete(null); return; }
+        if (active != this || pending != null) { done.complete(null, active != this ? "share_stopped" : "capture_busy"); return; }
         if (shell) {
             pending = done;
             main.postDelayed(timeout, 6000);
             ShizukuShell.connect(this);
-            ShizukuShell.screenshot(frame -> main.post(() -> {
-                if (pending == done) finishFrame(frame);
+            ShizukuShell.screenshot((frame, error) -> main.post(() -> {
+                if (pending == done) finishFrame(frame, error);
                 else if (frame != null) frame.recycle();
             }));
             return;
@@ -159,7 +172,7 @@ public final class ProjectionService extends Service {
         pending = done;
         main.postDelayed(timeout, 4500);
         try { attachReader(); }
-        catch (RuntimeException e) { finishFrame(null); }
+        catch (RuntimeException e) { finishFrame(null, "projection_attach_failed"); }
     }
 
     private void attachReader() {
@@ -177,17 +190,17 @@ public final class ProjectionService extends Service {
                 if (bitmap != null) bitmap.recycle();
                 bitmap = null;
             }
-            finishFrame(bitmap);
+            finishFrame(bitmap, bitmap == null ? "projection_frame_unavailable" : null);
         }, main);
         display.setSurface(reader.getSurface());
     }
 
-    private void finishFrame(Bitmap frame) {
+    private void finishFrame(Bitmap frame, String error) {
         FrameCallback done = pending;
         pending = null;
         main.removeCallbacks(timeout);
         clearReader();
-        if (done != null) done.complete(frame);
+        if (done != null) done.complete(frame, error);
         else if (frame != null) frame.recycle();
     }
 
