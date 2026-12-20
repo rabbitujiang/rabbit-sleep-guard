@@ -37,9 +37,12 @@ public final class ProjectionService extends Service {
     private boolean registered;
     private int width, height;
     private FrameCallback pending;
-    /** True when frames come from Shizuku `screencap`: no MediaProjection, no end on screen off. */
+    /** True when frames come from silent capture (Operit Access primary, Shizuku backup): no MediaProjection, no end on screen off. */
     private boolean shell;
-    private final Runnable timeout = () -> finishFrame(null, shell ? "shizuku_frame_timeout" : "projection_frame_timeout");
+    private volatile String lastSource = "";
+    private final Runnable timeout = () -> finishFrame(null, shell
+            ? (preferAccess(this) ? "access_frame_timeout" : "shizuku_frame_timeout")
+            : "projection_frame_timeout");
     private final BroadcastReceiver off = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (!shell) { end(); return; }
@@ -68,9 +71,27 @@ public final class ProjectionService extends Service {
 
     static boolean running() { return active != null; }
     static boolean shellMode() { ProjectionService s = active; return s != null && s.shell; }
+    static boolean canSilentShare(Context context) {
+        return Build.VERSION.SDK_INT >= 30 && (OperitLink.canScreenshot(context) || ShizukuShell.granted());
+    }
+    static boolean preferAccess(Context context) {
+        return OperitLink.canScreenshot(context) && !OperitLink.knownAccessibilityOff();
+    }
+    static String channelLabel(Context context) {
+        if (!shellMode()) return "系统授权";
+        boolean access = preferAccess(context);
+        boolean shizuku = ShizukuShell.granted();
+        if (access && shizuku) return "Access 主力 · Shizuku 备份";
+        if (access) return "Access 常驻";
+        if (shizuku) return "Shizuku 备份";
+        return "Access / Shizuku";
+    }
     static String detail() {
         ProjectionService s = active;
-        return s == null || s.controller == null ? "" : s.controller.detail();
+        if (s == null || s.controller == null) return "";
+        String base = s.controller.detail();
+        String src = s.lastSource;
+        return src.isEmpty() ? base : base + " · 通道：" + src;
     }
     static void stop() { if (active != null) active.end(); }
 
@@ -79,18 +100,18 @@ public final class ProjectionService extends Service {
                 .putExtra("grant", grant));
     }
 
-    /** Starts sharing through Shizuku instead of a MediaProjection grant. */
+    /** Starts silent sharing (Operit Access primary, Shizuku backup) without a MediaProjection prompt. */
     static void startShell(Context context) {
         context.startForegroundService(new Intent(context, ProjectionService.class)
                 .putExtra("shell", true));
     }
 
-    /** Brings Shizuku sharing back after the process was killed, if she never turned it off. */
+    /** Brings silent sharing back after the process was killed, if she never turned it off. */
     static void resume(Context context) {
         try {
             GuardPreferences prefs = new GuardPreferences(context);
             if (Build.VERSION.SDK_INT >= 30 && !running() && prefs.shellSharing()
-                    && prefs.configured() && ShizukuShell.granted()) startShell(context);
+                    && prefs.configured() && canSilentShare(context)) startShell(context);
         } catch (RuntimeException ignored) {}
     }
 
@@ -105,7 +126,7 @@ public final class ProjectionService extends Service {
             Intent grant = intent.getParcelableExtra("grant");
             shell = grant == null && intent.getBooleanExtra("shell", false);
             if (Build.VERSION.SDK_INT < 30 || (grant == null && !shell) || !prefs.configured()
-                    || (shell && !ShizukuShell.granted())) {
+                    || (shell && !canSilentShare(this))) {
                 end();
                 return START_NOT_STICKY;
             }
@@ -113,13 +134,16 @@ public final class ProjectionService extends Service {
                     new Intent(this, ProjectionService.class).setAction(STOP),
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             if (shell) {
-                GuardNotification.foreground(this, NOTE, "屏幕共享中（Shizuku）",
-                        "伴侣可按需看屏幕；锁屏时不看，解锁后自动恢复，不用重开",
+                boolean accessPrimary = preferAccess(this);
+                GuardNotification.foreground(this, NOTE,
+                        accessPrimary ? "屏幕共享中（Access 常驻）" : "屏幕共享中（Shizuku 备份）",
+                        "伴侣可按需看屏幕（Access 优先，Shizuku 自动备份）；锁屏暂停，解锁恢复",
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, stop);
                 active = this;
+                lastSource = accessPrimary ? "Access 待命" : "Shizuku 备份待命";
                 prefs.setScreenSharing(false); // The legacy control path must not inherit this grant.
                 prefs.setShellSharing(true);
-                ShizukuShell.connect(this);
+                if (ShizukuShell.granted()) ShizukuShell.connect(this);
                 IntentFilter changes = new IntentFilter(Intent.ACTION_SCREEN_OFF);
                 changes.addAction(Intent.ACTION_SCREEN_ON);
                 changes.addAction(Intent.ACTION_USER_PRESENT);
@@ -161,18 +185,55 @@ public final class ProjectionService extends Service {
         if (active != this || pending != null) { done.complete(null, active != this ? "share_stopped" : "capture_busy"); return; }
         if (shell) {
             pending = done;
-            main.postDelayed(timeout, 6000);
-            ShizukuShell.connect(this);
-            ShizukuShell.screenshot((frame, error) -> main.post(() -> {
-                if (pending == done) finishFrame(frame, error);
-                else if (frame != null) frame.recycle();
-            }));
+            main.postDelayed(timeout, 7500);
+            if (OperitLink.canScreenshot(this)) {
+                OperitLink.screenshot(this, (frame, accessError) -> main.post(() -> {
+                    if (pending != done) {
+                        if (frame != null) frame.recycle();
+                        return;
+                    }
+                    if (frame != null) {
+                        lastSource = "Access";
+                        finishFrame(frame, null);
+                        return;
+                    }
+                    if (ShizukuShell.granted()) {
+                        captureViaShizuku(done, accessError);
+                    } else {
+                        lastSource = "Access 未取到帧";
+                        finishFrame(null, accessError != null ? accessError : "access_capture_failed");
+                    }
+                }));
+                return;
+            }
+            if (ShizukuShell.granted()) {
+                captureViaShizuku(done, null);
+                return;
+            }
+            finishFrame(null, OperitLink.installed(this) ? "access_storage_permission_required" : "silent_capture_unavailable");
             return;
         }
         pending = done;
         main.postDelayed(timeout, 4500);
         try { attachReader(); }
         catch (RuntimeException e) { finishFrame(null, "projection_attach_failed"); }
+    }
+
+    private void captureViaShizuku(FrameCallback done, String primaryError) {
+        ShizukuShell.screenshot(this, (frame, error) -> main.post(() -> {
+            if (pending != done) {
+                if (frame != null) frame.recycle();
+                return;
+            }
+            if (frame != null) {
+                lastSource = "Shizuku 备份";
+                finishFrame(frame, null);
+            } else {
+                lastSource = primaryError != null ? "主备均未取到帧" : "Shizuku 备份未取到帧";
+                String combined = primaryError != null ? primaryError + "__backup_" + error : error;
+                finishFrame(null, combined);
+            }
+        }));
     }
 
     private void attachReader() {

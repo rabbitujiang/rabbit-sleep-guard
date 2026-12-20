@@ -179,7 +179,7 @@ public final class ScreenShareController {
                 String error = invalid(request, current);
                 if (error != null) { failure(id, error); return; }
                 long remaining = request.optLong("expires_at") - System.currentTimeMillis();
-                long budget = "steps".equals(request.optString("kind")) && !imageOnly(request) ? 40000 : 9000;
+                long budget = "steps".equals(request.optString("kind")) && !imageOnly(request) ? 40000 : 11000;
                 main.postDelayed(deadline, Math.max(1, Math.min(budget, remaining - 3000)));
                 try {
                     String kind = request.optString("kind");
@@ -220,8 +220,9 @@ public final class ScreenShareController {
         if (active != request || reporting) return;
         String error = invalid(request, current);
         if (error != null) { failure(id, error); return; }
-        String mode = projection == null ? "android" : ProjectionService.shellMode() ? "shizuku" : "projection";
-        lastResult = mode + " 取帧中";
+        boolean useAccess = projection != null && ProjectionService.shellMode() && ProjectionService.preferAccess(service);
+        String mode = projection == null ? "android" : !ProjectionService.shellMode() ? "projection" : useAccess ? "access" : "shizuku";
+        lastResult = ("access".equals(mode) ? "Access" : "shizuku".equals(mode) ? "Shizuku 备份" : mode) + " 取帧中";
         // Diagnostic only. Never serialize the actual frame behind this optional acknowledgement.
         progress.execute(() -> exchange("/api/device/screen/result", object("id", id, "stage", mode + "_capture")));
         try {

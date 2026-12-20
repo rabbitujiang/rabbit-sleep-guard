@@ -70,6 +70,7 @@ public final class MainActivity extends Activity {
     private Button overlayPermission;
     private TextView orbDetail;
     private Button projectionButton;
+    private Button storagePermissionButton;
     private TextView projectionDetail;
     private TextView shizukuDetail;
     private Switch shizukuSwitch;
@@ -249,7 +250,7 @@ public final class MainActivity extends Activity {
         usage.setOnClickListener(view -> startActivity(new Intent(this, UsageActivity.class)));
         root.addView(usage, topMargin(14));
 
-        TextView map = text("兔酱本体不申请无障碍。代操作可直接借道已开启的 Operit 无障碍插件，或使用兔酱帮手。", 13, MUTED);
+        TextView map = text("兔酱本体不申请无障碍。看屏幕与代操作均默认借道已开启的 Operit Access 插件（Shizuku 自动作备份）。", 13, MUTED);
         root.addView(map, topMargin(22));
 
         // ① Guard via Shizuku
@@ -273,15 +274,18 @@ public final class MainActivity extends Activity {
         guardSetup.addView(background, topMargin(8));
         root.addView(guardSetup, topMargin(10));
 
-        // ② Screen via system projection
-        addSectionTitle(root, "② 看屏幕 · 系统共享");
+        // ② Screen via Access (Shizuku backup) or system projection
+        addSectionTitle(root, "② 看屏幕 · Access 常驻（Shizuku 备份）");
         LinearLayout shareCard = card(false);
-        projectionButton = button("开始系统共享", true);
+        projectionButton = button("开始共享屏幕", true);
         projectionButton.setOnClickListener(v -> toggleProjection());
         shareCard.addView(projectionButton);
+        storagePermissionButton = button("允许读取临时截图（Access 看屏只需开一次）", false);
+        storagePermissionButton.setOnClickListener(v -> openAllFilesAccessSettings());
+        shareCard.addView(storagePermissionButton, topMargin(8));
         projectionDetail = text("", 13, MINT);
         shareCard.addView(projectionDetail, topMargin(8));
-        shareCard.addView(text("每次看屏幕都会提示。Shizuku 模式锁屏暂停，解锁后恢复；系统授权模式熄屏结束。点停止可结束共享。", 13, MUTED), topMargin(6));
+        shareCard.addView(text("每次看屏幕都会提示，临时图读完当场焚毁不进相册。默认走 Access 免弹窗常驻（锁屏暂停、解锁自动恢复），若 Access 异常自动切换 Shizuku 备份。", 13, MUTED), topMargin(6));
         root.addView(shareCard, topMargin(10));
 
         // ③ Controls via Operit accessibility provider or Shizuku
@@ -548,6 +552,17 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void openAllFilesAccessSettings() {
+        if (Build.VERSION.SDK_INT < 30) return;
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (RuntimeException error) {
+            try { startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); }
+            catch (RuntimeException missing) { toast("请在系统设置搜索「所有文件访问权限」，允许兔酱"); }
+        }
+    }
+
     private void renderCompanions() {
         boolean allowed = Settings.canDrawOverlays(this);
         overlayPermission.setText(allowed ? "管理悬浮窗权限" : "允许悬浮窗");
@@ -556,13 +571,37 @@ public final class MainActivity extends Activity {
                 : OrbController.showing() ? "独立悬浮兔子已显示"
                 : !allowed ? "点下方按钮，允许兔酱显示在其他应用上层" : "已获悬浮窗权限 · 暂未显示");
         boolean active = ProjectionService.running();
+        boolean operitInstalled = OperitLink.installed(this);
+        boolean needStoragePerm = Build.VERSION.SDK_INT >= 30 && operitInstalled && !OperitLink.storageReady();
+        if (storagePermissionButton != null) {
+            storagePermissionButton.setVisibility(needStoragePerm ? View.VISIBLE : View.GONE);
+        }
         projectionButton.setText(active ? "停止共享屏幕" : "开始共享屏幕");
         projectionButton.setEnabled(Build.VERSION.SDK_INT >= 30);
-        projectionDetail.setText(Build.VERSION.SDK_INT < 30 ? "看屏幕需要 Android 11 或以上"
-                : active && ProjectionService.shellMode() ? "共享中（Shizuku）· 锁屏暂停，解锁恢复\n" + ProjectionService.detail()
-                : active ? "共享中（系统授权）· 熄屏结束\n" + ProjectionService.detail()
-                : ShizukuShell.granted() ? "没开 · 点上面按钮开始，走 Shizuku 不用授权"
-                : "没开 · 点上面按钮开始");
+        String detailText;
+        if (Build.VERSION.SDK_INT < 30) {
+            detailText = "看屏幕需要 Android 11 或以上";
+        } else if (active && ProjectionService.shellMode()) {
+            detailText = "共享中（" + ProjectionService.channelLabel(this) + "）· 锁屏暂停，解锁恢复\n" + ProjectionService.detail();
+        } else if (active) {
+            detailText = "共享中（系统授权）· 熄屏结束\n" + ProjectionService.detail();
+        } else if (OperitLink.canScreenshot(this)) {
+            if (OperitLink.knownAccessibilityOff()) {
+                detailText = ShizukuShell.granted()
+                        ? "没开 · Access 无障碍未开启，点开始将暂走 Shizuku 备份"
+                        : "没开 · 请先保持 Access 插件的无障碍开关开启";
+            } else {
+                detailText = "没开 · 点上面按钮开始，默认走 Access 免弹窗常驻"
+                        + (ShizukuShell.granted() ? "（Shizuku 自动备份）" : "");
+            }
+        } else if (needStoragePerm) {
+            detailText = "没开 · 先点上面「允许读取临时截图」给一次权限，即可用 Access 免弹窗常驻看屏";
+        } else if (ShizukuShell.granted()) {
+            detailText = "没开 · 未检测到 Access 插件，点开始将走 Shizuku 备份免弹窗";
+        } else {
+            detailText = "没开 · 点上面按钮开始";
+        }
+        projectionDetail.setText(detailText);
     }
 
     private void toggleProjection() {
@@ -573,12 +612,29 @@ public final class MainActivity extends Activity {
             return;
         }
         if (!preferences.configured()) { toast("请先保存服务器连接"); return; }
-        if (Build.VERSION.SDK_INT >= 30 && ShizukuShell.granted()) {
-            try {
-                ProjectionService.startShell(this);
-                projectionButton.postDelayed(this::renderCompanions, 600);
+        if (Build.VERSION.SDK_INT >= 30) {
+            if (OperitLink.installed(this) && !OperitLink.storageReady()) {
+                toast("Access 免弹窗看屏只需给兔酱开一次文件权限，开完返回再点开始即可");
+                openAllFilesAccessSettings();
                 return;
-            } catch (RuntimeException error) { /* fall back to the system consent below */ }
+            }
+            if (OperitLink.canScreenshot(this)) {
+                if (OperitLink.knownAccessibilityOff() && !ShizukuShell.granted()) {
+                    toast("请先确认 Operit Access 插件的无障碍开关已开启");
+                    return;
+                }
+                try {
+                    ProjectionService.startShell(this);
+                    projectionButton.postDelayed(this::renderCompanions, 600);
+                    return;
+                } catch (RuntimeException error) { /* fall back below */ }
+            } else if (ShizukuShell.granted()) {
+                try {
+                    ProjectionService.startShell(this);
+                    projectionButton.postDelayed(this::renderCompanions, 600);
+                    return;
+                } catch (RuntimeException error) { /* fall back to the system consent below */ }
+            }
         }
         try {
             startActivityForResult(getSystemService(MediaProjectionManager.class)

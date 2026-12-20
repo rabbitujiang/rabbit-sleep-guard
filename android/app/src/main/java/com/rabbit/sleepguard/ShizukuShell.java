@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 
 import java.util.concurrent.ExecutorService;
@@ -108,18 +109,47 @@ final class ShizukuShell {
 
     // Do not queue a delayed frame behind unrelated shell commands, or allocate multiple PNG copies.
     static void screenshot(Frame done) {
-        IShellService shell = service;
-        if (shell == null) { done.complete(null, "shizuku_not_connected"); return; }
+        screenshot(null, done);
+    }
+
+    static void screenshot(Context context, Frame done) {
+        if (!granted()) { done.complete(null, "shizuku_not_granted"); return; }
+        if (service == null && context != null) connect(context.getApplicationContext());
         if (!reading.compareAndSet(false, true)) { done.complete(null, "shizuku_pipe_busy"); return; }
         FRAMES.execute(() -> {
             Bitmap frame = null;
             String error = "shizuku_pipe_unavailable";
+            IShellService shell = service;
             try {
-                ParcelFileDescriptor read = shell.screenshot();
-                if (read != null) {
-                    try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(read)) {
-                        frame = BitmapFactory.decodeStream(in);
-                        error = frame == null ? "shizuku_decode_failed" : null;
+                if (shell == null) {
+                    for (int i = 0; i < 30 && shell == null && granted(); i++) {
+                        try { Thread.sleep(50); } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                        shell = service;
+                    }
+                }
+                if (shell == null) {
+                    error = "shizuku_not_connected";
+                } else {
+                    ParcelFileDescriptor read = shell.screenshot();
+                    if (read != null) {
+                        try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(read)) {
+                            ByteArrayOutputStream raw = new ByteArrayOutputStream(262144);
+                            byte[] buf = new byte[32768];
+                            int n;
+                            while ((n = in.read(buf)) > 0) {
+                                if (raw.size() + n > 24 * 1024 * 1024) throw new IllegalStateException("png_too_large");
+                                raw.write(buf, 0, n);
+                            }
+                            byte[] bytes = raw.toByteArray();
+                            int offset = findPngHeader(bytes);
+                            if (bytes.length > 8 && offset >= 0) {
+                                frame = BitmapFactory.decodeByteArray(bytes, offset, bytes.length - offset);
+                            }
+                            error = frame == null ? "shizuku_decode_failed" : null;
+                        }
                     }
                 }
             } catch (android.os.RemoteException disconnected) {
@@ -132,6 +162,17 @@ final class ShizukuShell {
             } finally { reading.set(false); }
             done.complete(frame, error);
         });
+    }
+
+    private static int findPngHeader(byte[] bytes) {
+        int limit = Math.min(bytes.length - 8, 512);
+        for (int i = 0; i <= limit; i++) {
+            if (bytes[i] == (byte) 0x89 && bytes[i + 1] == 0x50 && bytes[i + 2] == 0x4E && bytes[i + 3] == 0x47
+                    && bytes[i + 4] == 0x0D && bytes[i + 5] == 0x0A && bytes[i + 6] == 0x1A && bytes[i + 7] == 0x0A) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     static String quote(String value) {

@@ -162,6 +162,7 @@ test('stale heartbeat is not a lock; late errors still reach the waiter, never l
   s.poll(ready);
   const {id} = s.request('codex');
   s.poll(ready);
+  assert.ok(s.upload({id,stage:'access_capture'}).ok);
   assert.ok(s.upload({id,stage:'shizuku_capture'}).ok);
   assert.equal(s.result(id).state,'capturing');
   now += 15000;

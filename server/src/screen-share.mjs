@@ -74,7 +74,7 @@ export class ScreenShareService {
     const r = this.requests.get(body.id);
     if (!r || r.state !== 'capturing') return { ok: false, error: 'request_expired' };
     // A delayed error is safe to accept. Progress is not a fresh unlock or a result.
-    if (['shizuku_capture', 'projection_capture', 'android_capture'].includes(body.stage)) {
+    if (['access_capture', 'shizuku_capture', 'projection_capture', 'android_capture'].includes(body.stage)) {
       r.stage = body.stage;
       return { ok: true };
     }

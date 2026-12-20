@@ -5,15 +5,24 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcel;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -34,12 +43,15 @@ final class OperitLink {
     private static final int TX_PERFORM_SWIPE = IBinder.FIRST_CALL_TRANSACTION + 4;        // 5
     private static final int TX_FIND_FOCUSED_NODE_ID = IBinder.FIRST_CALL_TRANSACTION + 5; // 6
     private static final int TX_SET_TEXT_ON_NODE = IBinder.FIRST_CALL_TRANSACTION + 6;     // 7
+    private static final int TX_TAKE_SCREENSHOT = IBinder.FIRST_CALL_TRANSACTION + 7;      // 8
     private static final int TX_IS_ENABLED = IBinder.FIRST_CALL_TRANSACTION + 8;           // 9
     private static final int TX_GET_CURRENT_ACTIVITY = IBinder.FIRST_CALL_TRANSACTION + 9; // 10
 
-    private static final long BIND_WAIT_MS = 1500L;
+    private static final long BIND_WAIT_MS = 2000L;
     private static final long IDLE_UNBIND_MS = 15_000L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final ExecutorService SCREENSHOT_WORKER = Executors.newSingleThreadExecutor();
+    private static final AtomicBoolean capturing = new AtomicBoolean();
 
     private static volatile IBinder remote;
     private static Context boundApp;
@@ -105,6 +117,13 @@ final class OperitLink {
             return transactBoolean(TX_SET_TEXT_ON_NODE, data -> {
                 data.writeString(nodeBoundsId == null ? "" : nodeBoundsId);
                 data.writeString(text == null ? "" : text);
+            });
+        }
+
+        boolean takeScreenshot(String path, String format) throws RemoteException {
+            return transactBoolean(TX_TAKE_SCREENSHOT, data -> {
+                data.writeString(path == null ? "" : path);
+                data.writeString(format == null ? "jpg" : format);
             });
         }
 
@@ -185,6 +204,21 @@ final class OperitLink {
         return ready() || installed(context);
     }
 
+    static boolean storageReady() {
+        return Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager();
+    }
+
+    static boolean canScreenshot(Context context) {
+        return Build.VERSION.SDK_INT >= 30 && installed(context) && storageReady();
+    }
+
+    /** True only when currently bound to Operit and its accessibility switch is confirmed off. */
+    static boolean knownAccessibilityOff() {
+        IBinder current = remote;
+        if (current == null || !current.isBinderAlive()) return false;
+        return !ready();
+    }
+
     static synchronized void setUiVisible(Context context, boolean visible) {
         uiVisible = visible;
         MAIN.removeCallbacks(idleRelease);
@@ -254,11 +288,154 @@ final class OperitLink {
     }
 
     static String state(Context context, boolean ready) {
-        if (!installed(context)) return "未安装 Operit 插件";
+        if (!installed(context)) return "未安装 Operit Access 插件";
         if (boundApp == null && uiVisible) connect(context);
-        if (ready) return "无障碍已就绪 · 已借道 Operit 插件（支持点屏幕与中文输入）";
-        String base = remote == null ? "已检测到 Operit 插件 · 正在连接…" : "Operit 插件已连接 · 请保持其无障碍开启";
+        if (ready) {
+            return storageReady()
+                    ? "无障碍已就绪 · 已借道 Access 插件（支持静默看屏幕、点屏幕与中文输入）"
+                    : "无障碍已就绪 · 已借道 Access 插件（可点屏幕与输中文；看屏幕需在 ② 授权一次文件读取）";
+        }
+        String base = remote == null ? "已检测到 Access 插件 · 正在连接…" : "Access 插件已连接 · 请保持其无障碍开启";
         return base + (bindError.isEmpty() ? "" : " · " + bindError);
+    }
+
+    private interface BinderCallback { void onBinder(IBinder binder); }
+
+    private static void withBinder(Context context, BinderCallback callback) {
+        IBinder current = remote;
+        if (current != null && current.isBinderAlive()) {
+            callback.onBinder(current);
+            return;
+        }
+        IBinder fastBound = null;
+        synchronized (OperitLink.class) {
+            IBinder recheck = remote;
+            if (recheck != null && recheck.isBinderAlive()) {
+                fastBound = recheck;
+            } else {
+                disconnect(context);
+                connect(context);
+                if (boundApp == null) {
+                    MAIN.post(() -> callback.onBinder(null));
+                    return;
+                }
+                final boolean[] settled = {false};
+                Runnable check = () -> {
+                    synchronized (OperitLink.class) {
+                        if (settled[0]) return;
+                        settled[0] = true;
+                    }
+                    IBinder bound = remote;
+                    if (bound != null && bound.isBinderAlive()) {
+                        callback.onBinder(bound);
+                    } else {
+                        releaseIfIdle();
+                        callback.onBinder(null);
+                    }
+                };
+                connectWaiters.add(check);
+                MAIN.postDelayed(() -> {
+                    boolean removed;
+                    synchronized (OperitLink.class) {
+                        removed = connectWaiters.remove(check);
+                    }
+                    if (removed) check.run();
+                }, BIND_WAIT_MS);
+                return;
+            }
+        }
+        callback.onBinder(fastBound);
+    }
+
+    static void screenshot(Context context, ProjectionService.FrameCallback done) {
+        if (Build.VERSION.SDK_INT < 30) {
+            done.complete(null, "access_api_unsupported");
+            return;
+        }
+        if (!installed(context)) {
+            done.complete(null, "access_not_installed");
+            return;
+        }
+        if (!storageReady()) {
+            done.complete(null, "access_storage_permission_required");
+            return;
+        }
+        if (!capturing.compareAndSet(false, true)) {
+            done.complete(null, "access_capture_busy");
+            return;
+        }
+        withBinder(context.getApplicationContext(), binder -> {
+            if (binder == null || !binder.isBinderAlive()) {
+                capturing.set(false);
+                done.complete(null, "access_bind_timeout");
+                return;
+            }
+            synchronized (OperitLink.class) {
+                inFlight++;
+                MAIN.removeCallbacks(idleRelease);
+            }
+            SCREENSHOT_WORKER.execute(() -> {
+                Bitmap frame = null;
+                String error = "access_capture_failed";
+                File temp = null;
+                try {
+                    Session session = new Session(binder);
+                    if (!session.isEnabled()) {
+                        error = "access_service_disabled";
+                    } else {
+                        File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                        File dir = new File(downloads, "Operit/cleanOnExit");
+                        if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
+                            error = "access_dir_unavailable";
+                        } else {
+                            ensureNoMediaAndSweep(dir);
+                            temp = new File(dir, "rabbit_frame_" + System.currentTimeMillis()
+                                    + "_" + SystemClock.elapsedRealtimeNanos() + ".jpg");
+                            boolean ok = session.takeScreenshot(temp.getAbsolutePath(), "jpg");
+                            if (!ok) {
+                                error = "access_capture_rejected";
+                            } else {
+                                frame = BitmapFactory.decodeFile(temp.getAbsolutePath());
+                                error = frame != null ? null
+                                        : (temp.exists() ? "access_decode_failed" : "access_file_missing");
+                            }
+                        }
+                    }
+                } catch (RemoteException disconnected) {
+                    error = "access_disconnected";
+                } catch (Exception | OutOfMemoryError failed) {
+                    if (frame != null) frame.recycle();
+                    frame = null;
+                    error = "access_read_failed";
+                } finally {
+                    if (temp != null) {
+                        try { if (temp.exists()) temp.delete(); } catch (Exception ignored) {}
+                    }
+                    synchronized (OperitLink.class) {
+                        inFlight = Math.max(0, inFlight - 1);
+                    }
+                    scheduleIdleRelease();
+                    capturing.set(false);
+                }
+                done.complete(frame, error);
+            });
+        });
+    }
+
+    private static void ensureNoMediaAndSweep(File dir) {
+        try {
+            File nomedia = new File(dir, ".nomedia");
+            if (!nomedia.exists()) nomedia.createNewFile();
+            File[] children = dir.listFiles();
+            if (children == null) return;
+            long cutoff = System.currentTimeMillis() - 30_000L;
+            for (File child : children) {
+                String name = child.getName();
+                if (name.startsWith("rabbit_frame_") && name.endsWith(".jpg") && child.lastModified() < cutoff) {
+                    try { child.delete(); } catch (Exception ignored) {}
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     static void cancel() {
@@ -271,41 +448,14 @@ final class OperitLink {
             MAIN.post(() -> done.finish(false, null, null, null));
             return;
         }
-        IBinder current = remote;
-        if (current != null && current.isBinderAlive()) {
-            dispatchOnWorker(context.getApplicationContext(), current, steps, allowed, done);
-            return;
-        }
-        synchronized (OperitLink.class) {
-            if (remote == null || !remote.isBinderAlive()) disconnect(context);
-            connect(context);
-            if (boundApp == null) {
+        Context app = context.getApplicationContext();
+        withBinder(app, binder -> {
+            if (binder != null && binder.isBinderAlive()) {
+                dispatchOnWorker(app, binder, steps, allowed, done);
+            } else {
                 MAIN.post(() -> done.finish(false, null, null, null));
-                return;
             }
-            final boolean[] settled = {false};
-            Runnable check = () -> {
-                synchronized (OperitLink.class) {
-                    if (settled[0]) return;
-                    settled[0] = true;
-                }
-                IBinder bound = remote;
-                if (bound != null && bound.isBinderAlive()) {
-                    dispatchOnWorker(context.getApplicationContext(), bound, steps, allowed, done);
-                } else {
-                    releaseIfIdle();
-                    MAIN.post(() -> done.finish(false, null, null, null));
-                }
-            };
-            connectWaiters.add(check);
-            MAIN.postDelayed(() -> {
-                boolean removed;
-                synchronized (OperitLink.class) {
-                    removed = connectWaiters.remove(check);
-                }
-                if (removed) check.run();
-            }, BIND_WAIT_MS);
-        }
+        });
     }
 
     private static void dispatchOnWorker(Context app, IBinder binder, JSONArray steps,
