@@ -38,6 +38,7 @@ public final class ShizukuGuardService extends Service {
     private long lastQuery;
     private long lastHandledEvent;
     private long lastStatusSync;
+    private long lastShareResumeCheck;
     private boolean inFlight;
     private boolean usageGrantTried;
     private String shownState = "";
@@ -117,6 +118,9 @@ public final class ShizukuGuardService extends Service {
 
     private void step() {
         ShizukuShell.connect(this);
+        if (ShizukuShell.ready()) {
+            KeepAliveHelper.applyShizukuExemptions(this);
+        }
         if (ShizukuShell.ready() && !usageGrantTried && !UsageSync.hasAccess(this)) {
             usageGrantTried = true;
             ShizukuShell.run("appops set " + getPackageName() + " GET_USAGE_STATS allow", null);
@@ -127,6 +131,10 @@ public final class ShizukuGuardService extends Service {
             getSystemService(NotificationManager.class).notify(NOTE_ID, notification(state));
         }
         long now = System.currentTimeMillis();
+        if (now - lastShareResumeCheck > 10_000L) {
+            lastShareResumeCheck = now;
+            ProjectionService.resume(this);
+        }
         if (preferences.configured() && now - lastStatusSync > STATUS_SYNC_MS) {
             lastStatusSync = now;
             api.status(result -> {});

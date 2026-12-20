@@ -57,6 +57,18 @@ public final class ScreenShareController {
     private final Runnable deadline = () -> {
         if (active != null && !reporting) failure(active.optString("id"), "device_callback_timeout");
     };
+    private final Runnable busyTick = new Runnable() {
+        @Override public void run() {
+            if (closed || active == null) return;
+            String reason = state();
+            boolean enabled = !"share_stopped".equals(reason);
+            boolean ready = "ready".equals(reason);
+            if (projection != null) projection.keepAliveTick(!"screen_off".equals(reason));
+            progress.execute(() -> exchange("/api/device/screen/poll",
+                    object("enabled", enabled, "available", ready, "reason", reason, "idle", false)));
+            if (!closed && active != null) main.postDelayed(this, 4000);
+        }
+    };
     private volatile long generation = 0;
     private final Runnable tick = this::poll;
     private final SharedPreferences.OnSharedPreferenceChangeListener listener = this::preferenceChanged;
@@ -149,6 +161,7 @@ public final class ScreenShareController {
         String reason = state();
         boolean enabled = !"share_stopped".equals(reason);
         boolean ready = "ready".equals(reason);
+        if (projection != null) projection.keepAliveTick(!"screen_off".equals(reason));
         // Check locally every tick even when paused. Keep the server's 15s lease distinguishable
         // from a lost connection; never advertise availability while locked.
         if (!ready && reason.equals(lastState)
@@ -179,8 +192,10 @@ public final class ScreenShareController {
                 String error = invalid(request, current);
                 if (error != null) { failure(id, error); return; }
                 long remaining = request.optLong("expires_at") - System.currentTimeMillis();
-                long budget = "steps".equals(request.optString("kind")) && !imageOnly(request) ? 40000 : 11000;
-                main.postDelayed(deadline, Math.max(1, Math.min(budget, remaining - 3000)));
+                long budget = "steps".equals(request.optString("kind")) && !imageOnly(request) ? 40000 : 16000;
+                main.removeCallbacks(busyTick);
+                main.postDelayed(busyTick, 3500);
+                main.postDelayed(deadline, Math.max(1, Math.min(budget, remaining - 2500)));
                 try {
                     String kind = request.optString("kind");
                     if (!request.has("kind") || imageOnly(request)) capture(request, current, null);
@@ -426,6 +441,7 @@ public final class ScreenShareController {
         if (request == null || !request.optString("id").equals(id) || reporting) return;
         reporting = true;
         main.removeCallbacks(deadline);
+        main.removeCallbacks(busyTick);
         lastResult = "回报中";
         network.execute(() -> {
             String error = body.has("error") ? body.optString("error") : invalid(request, current);
@@ -464,17 +480,19 @@ public final class ScreenShareController {
         ScheduledFuture<?> cutoff = null;
         try {
             if (!preferences.configured()) return new JSONObject();
+            byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+            boolean largePayload = bytes.length > 4096;
             connection = (HttpURLConnection) new URL(preferences.serverUrl() + path).openConnection();
             connection.setInstanceFollowRedirects(false);
             connection.setRequestMethod("POST");
-            connection.setConnectTimeout(2000); connection.setReadTimeout(3000);
+            connection.setConnectTimeout(largePayload ? 4000 : 2500);
+            connection.setReadTimeout(largePayload ? 9000 : 3500);
             connection.setRequestProperty("Authorization", "Bearer " + preferences.deviceToken());
             connection.setRequestProperty("Content-Type", "application/json");
             connection.setDoOutput(true);
-            byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
             connection.setFixedLengthStreamingMode(bytes.length);
-            // Connect/read timeouts do not cover a blocked JPEG write.
-            cutoff = HTTP_TIMEOUT.schedule(connection::disconnect, 4500, TimeUnit.MILLISECONDS);
+            // Connect/read timeouts do not cover a blocked JPEG write. Allow more headroom for cellular image uploads.
+            cutoff = HTTP_TIMEOUT.schedule(connection::disconnect, largePayload ? 12000 : 4500, TimeUnit.MILLISECONDS);
             try (OutputStream out = connection.getOutputStream()) { out.write(bytes); }
             int status = connection.getResponseCode();
             if (status != 200 && status != 422) return object("error", "http_" + status);
@@ -502,6 +520,7 @@ public final class ScreenShareController {
         closed = true;
         generation++;
         main.removeCallbacks(tick);
+        main.removeCallbacks(busyTick);
         if (projection == null) {
             settings.unregisterOnSharedPreferenceChangeListener(listener);
             GuardNotification.screenSharing(service, false);

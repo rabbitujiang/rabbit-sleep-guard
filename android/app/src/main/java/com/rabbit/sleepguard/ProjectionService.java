@@ -39,6 +39,7 @@ public final class ProjectionService extends Service {
     private FrameCallback pending;
     /** True when frames come from silent capture (Operit Access primary, Shizuku backup): no MediaProjection, no end on screen off. */
     private boolean shell;
+    private final KeepAliveHelper keepAlive = new KeepAliveHelper();
     private volatile String lastSource = "";
     private final Runnable timeout = () -> finishFrame(null, shell
             ? (preferAccess(this) ? "access_frame_timeout" : "shizuku_frame_timeout")
@@ -46,7 +47,9 @@ public final class ProjectionService extends Service {
     private final BroadcastReceiver off = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (!shell) { end(); return; }
-            if (controller != null) controller.screenChanged(Intent.ACTION_SCREEN_OFF.equals(intent.getAction()));
+            boolean screenOff = Intent.ACTION_SCREEN_OFF.equals(intent.getAction());
+            keepAlive.syncInteractive(ProjectionService.this, !screenOff);
+            if (controller != null) controller.screenChanged(screenOff);
         }
     };
     private final MediaProjection.Callback callback = new MediaProjection.Callback() {
@@ -116,15 +119,19 @@ public final class ProjectionService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null || STOP.equals(intent.getAction())) {
+        if (intent != null && STOP.equals(intent.getAction())) {
             end();
             return START_NOT_STICKY;
         }
-        if (running()) return START_NOT_STICKY;
+        if (running()) {
+            if (shell) keepAlive.syncInteractive(this);
+            return shell ? START_STICKY : START_NOT_STICKY;
+        }
         try {
             GuardPreferences prefs = new GuardPreferences(this);
-            Intent grant = intent.getParcelableExtra("grant");
-            shell = grant == null && intent.getBooleanExtra("shell", false);
+            Intent grant = intent == null ? null : intent.getParcelableExtra("grant");
+            shell = grant == null && ((intent != null && intent.getBooleanExtra("shell", false))
+                    || (intent == null && prefs.shellSharing()));
             if (Build.VERSION.SDK_INT < 30 || (grant == null && !shell) || !prefs.configured()
                     || (shell && !canSilentShare(this))) {
                 end();
@@ -143,7 +150,11 @@ public final class ProjectionService extends Service {
                 lastSource = accessPrimary ? "Access 待命" : "Shizuku 备份待命";
                 prefs.setScreenSharing(false); // The legacy control path must not inherit this grant.
                 prefs.setShellSharing(true);
-                if (ShizukuShell.granted()) ShizukuShell.connect(this);
+                if (ShizukuShell.granted()) {
+                    ShizukuShell.connect(this);
+                    KeepAliveHelper.applyShizukuExemptions(this);
+                }
+                keepAlive.syncInteractive(this);
                 IntentFilter changes = new IntentFilter(Intent.ACTION_SCREEN_OFF);
                 changes.addAction(Intent.ACTION_SCREEN_ON);
                 changes.addAction(Intent.ACTION_USER_PRESENT);
@@ -151,7 +162,7 @@ public final class ProjectionService extends Service {
                 else registerReceiver(off, changes);
                 registered = true;
                 controller = new ScreenShareController(this, prefs);
-                return START_NOT_STICKY;
+                return START_STICKY;
             }
             GuardNotification.foreground(this, NOTE, "系统屏幕共享中",
                     "伴侣可按需看屏幕；可用 Operit 插件帮你点 · 熄屏结束", ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION, stop);
@@ -279,8 +290,13 @@ public final class ProjectionService extends Service {
         stopSelf();
     }
 
+    void keepAliveTick(boolean interactive) {
+        if (shell && active == this) keepAlive.syncInteractive(this, interactive);
+    }
+
     private void release() {
         if (active == this) active = null;
+        keepAlive.releaseAll();
         if (controller != null) { controller.close(); controller = null; }
         main.removeCallbacksAndMessages(null);
         pending = null;

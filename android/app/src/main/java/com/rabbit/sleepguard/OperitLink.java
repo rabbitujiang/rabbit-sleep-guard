@@ -47,7 +47,7 @@ final class OperitLink {
     private static final int TX_IS_ENABLED = IBinder.FIRST_CALL_TRANSACTION + 8;           // 9
     private static final int TX_GET_CURRENT_ACTIVITY = IBinder.FIRST_CALL_TRANSACTION + 9; // 10
 
-    private static final long BIND_WAIT_MS = 2000L;
+    private static final long BIND_WAIT_MS = 1500L;
     private static final long IDLE_UNBIND_MS = 15_000L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService SCREENSHOT_WORKER = Executors.newSingleThreadExecutor();
@@ -251,6 +251,17 @@ final class OperitLink {
             if (app.bindService(intent, CONNECTION, Context.BIND_AUTO_CREATE)) {
                 boundApp = app;
                 bindError = "";
+                if (remote == null && ShizukuShell.ready()) {
+                    KeepAliveHelper.wakeOperitViaShizuku(() -> {
+                        synchronized (OperitLink.class) {
+                            if (remote == null && boundApp == app) {
+                                try {
+                                    app.bindService(intent, CONNECTION, Context.BIND_AUTO_CREATE);
+                                } catch (RuntimeException ignored) {}
+                            }
+                        }
+                    });
+                }
             } else {
                 bindError = "无法绑定 Operit 插件";
                 release(app);

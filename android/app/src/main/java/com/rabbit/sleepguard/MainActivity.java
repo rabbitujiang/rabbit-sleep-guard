@@ -71,6 +71,7 @@ public final class MainActivity extends Activity {
     private TextView orbDetail;
     private Button projectionButton;
     private Button storagePermissionButton;
+    private Button batteryExemptButton;
     private TextView projectionDetail;
     private TextView shizukuDetail;
     private Switch shizukuSwitch;
@@ -136,6 +137,7 @@ public final class MainActivity extends Activity {
         FloatingRabbitService.sync(this, preferences);
         OperitLink.setUiVisible(this, true);
         ShizukuShell.connect(this);
+        KeepAliveHelper.applyShizukuExemptions(this);
         ProjectionService.resume(this);
         if (guardStatus != null) refreshStatus();
         healthUi.removeCallbacks(updateService);
@@ -283,6 +285,9 @@ public final class MainActivity extends Activity {
         storagePermissionButton = button("允许读取临时截图（Access 看屏只需开一次）", false);
         storagePermissionButton.setOnClickListener(v -> openAllFilesAccessSettings());
         shareCard.addView(storagePermissionButton, topMargin(8));
+        batteryExemptButton = button("一键开启后台免冻结（防 vivo 掉线）", false);
+        batteryExemptButton.setOnClickListener(v -> requestIgnoreBatteryOptimizations());
+        shareCard.addView(batteryExemptButton, topMargin(8));
         projectionDetail = text("", 13, MINT);
         shareCard.addView(projectionDetail, topMargin(8));
         shareCard.addView(text("每次看屏幕都会提示，临时图读完当场焚毁不进相册。默认走 Access 免弹窗常驻（锁屏暂停、解锁自动恢复），若 Access 异常自动切换 Shizuku 备份。", 13, MUTED), topMargin(6));
@@ -563,6 +568,17 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void requestIgnoreBatteryOptimizations() {
+        KeepAliveHelper.applyShizukuExemptions(this);
+        try {
+            startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (RuntimeException error) {
+            try { startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); }
+            catch (RuntimeException missing) { toast("请在系统设置电量里将兔酱设为允许后台高耗电"); }
+        }
+    }
+
     private void renderCompanions() {
         boolean allowed = Settings.canDrawOverlays(this);
         overlayPermission.setText(allowed ? "管理悬浮窗权限" : "允许悬浮窗");
@@ -575,6 +591,9 @@ public final class MainActivity extends Activity {
         boolean needStoragePerm = Build.VERSION.SDK_INT >= 30 && operitInstalled && !OperitLink.storageReady();
         if (storagePermissionButton != null) {
             storagePermissionButton.setVisibility(needStoragePerm ? View.VISIBLE : View.GONE);
+        }
+        if (batteryExemptButton != null) {
+            batteryExemptButton.setVisibility(KeepAliveHelper.ignoringBatteryOptimizations(this) ? View.GONE : View.VISIBLE);
         }
         projectionButton.setText(active ? "停止共享屏幕" : "开始共享屏幕");
         projectionButton.setEnabled(Build.VERSION.SDK_INT >= 30);
