@@ -132,7 +132,37 @@ public final class ScreenShareController {
                     else if ("action".equals(request.optString("kind"))) perform(request);
                     else capture(request, current);
                 }
+                else if (request != null) failure(request.optString("id"), current != generation ? "share_restarted" : "screen_locked_or_off");
                 else schedule();
+            });
+        });
+    }
+
+    /** Accessibility screenshot through 兔酱帮手 when the primary capture path fails; always reports back. */
+    private void helperFrame(JSONObject request, long current, String why) {
+        String id = request.optString("id");
+        if (!HandsLink.canAttempt(service)) { failure(id, why + "; helper_unavailable"); return; }
+        final boolean[] settled = {false};
+        Runnable giveUp = () -> { if (!settled[0]) { settled[0] = true; HandsLink.cancel(); failure(id, why + "; helper_timeout"); } };
+        main.postDelayed(giveUp, Math.max(1000L, Math.min(8000L, request.optLong("expires_at") - System.currentTimeMillis() - 1000L)));
+        HandsLink.trySteps(service, new JSONArray(), true, (handled, results, ui, jpeg) -> {
+            if (settled[0]) return;
+            settled[0] = true;
+            main.removeCallbacks(giveUp);
+            if (closed) return;
+            if (!handled || jpeg == null || jpeg.isEmpty()) { failure(id, why + "; helper_no_image"); return; }
+            if (!valid(request, current)) { busy = false; schedule(); return; }
+            Toast.makeText(service, viewerName(request.optString("viewer")) + "正在看这一张屏幕", Toast.LENGTH_LONG).show();
+            JSONObject body = object("id", id, "data", jpeg);
+            if (imageOnly(request)) {
+                try {
+                    body.put("done", true).put("results", new JSONArray()).put("ui", ui != null ? ui : object(
+                            "elements", new JSONArray(), "note", "仅共享画面，不提供控件或代操作"));
+                } catch (Exception ignored) { }
+            }
+            network.execute(() -> {
+                if (valid(request, current)) exchange("/api/device/screen/result", body);
+                main.post(() -> { busy = false; schedule(); });
             });
         });
     }
@@ -157,8 +187,9 @@ public final class ScreenShareController {
         try {
             if (projection != null) {
                 projection.capture(frame -> {
-                    if (frame == null) { failure(id, "projection_frame_unavailable"); return; }
-                    uploadFrame(frame, request, current);
+                    if (frame != null) { uploadFrame(frame, request, current); return; }
+                    // Shizuku screencap (or projection) gave nothing: fall back to 兔酱帮手's accessibility screenshot.
+                    helperFrame(request, current, ProjectionService.shellMode() ? "shizuku_frame_unavailable" : "projection_frame_unavailable");
                 });
                 return;
             }
