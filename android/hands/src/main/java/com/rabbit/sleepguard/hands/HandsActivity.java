@@ -51,9 +51,9 @@ public final class HandsActivity extends Activity {
                     insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
         });
-        line("兔酱帮手", 28).setTypeface(Typeface.DEFAULT_BOLD);
+        line("兔酱帮手 v1.2.0", 28).setTypeface(Typeface.DEFAULT_BOLD);
         state = line("", 19);
-        line("在系统无障碍设置中选「兔酱帮手」，确认开启后返回这里。只有下方出现“服务已连接”，才表示系统实际连接过。", 15);
+        line("在系统无障碍设置中选「兔酱帮手」，确认开启后返回这里。建议顺手点下方「查看帮手应用信息」，在电量管理里设为无限制或允许后台高耗电，并开启自启动。", 15);
         line(getString(R.string.accessibility_description), 14);
         button("去系统开启无障碍", new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
         button("查看帮手应用信息", new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,

@@ -133,7 +133,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         FloatingRabbitService.sync(this, preferences);
-        HandsLink.connect(this);
+        HandsLink.setUiVisible(this, true);
         ShizukuShell.connect(this);
         if (guardStatus != null) refreshStatus();
         healthUi.removeCallbacks(updateService);
@@ -148,6 +148,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         healthUi.removeCallbacks(updateService);
+        HandsLink.setUiVisible(this, false);
         super.onPause();
     }
 

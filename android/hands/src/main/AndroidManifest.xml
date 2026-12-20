@@ -1,13 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Declared in both 兔酱 and 兔酱帮手 so install order does not matter; signature-only. -->
-    <permission
-        android:name="com.rabbit.sleepguard.permission.HANDS"
-        android:protectionLevel="signature" />
-
-    <queries>
-        <package android:name="com.rabbit.sleepguard" />
-    </queries>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="false"
@@ -38,10 +31,13 @@
                 android:resource="@xml/hands_accessibility" />
         </service>
 
-        <!-- Only 兔酱 (same signing key) can bind; also re-checked per call. -->
+        <!-- Caller signature is verified on every Binder call in HandsService.check(). -->
         <service
             android:name=".HandsService"
-            android:exported="true"
-            android:permission="com.rabbit.sleepguard.permission.HANDS" />
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.rabbit.sleepguard.IHands" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

@@ -5,14 +5,14 @@ plugins {
 // Standalone status UI and accessibility service. Keep the signing boundary with the main app.
 android {
     namespace = "com.rabbit.sleepguard.hands"
-    compileSdk = 35
+    compileSdk = 34
 
     defaultConfig {
         applicationId = "com.rabbit.sleepguard.hands"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        targetSdk = 34
+        versionCode = 3
+        versionName = "1.2.0"
     }
 
     buildTypes {

@@ -10,36 +10,60 @@ import android.os.IBinder;
 import android.os.Looper;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.util.ArrayList;
+import java.util.List;
 
-/** Talks to the separate 兔酱帮手 app, which alone holds the accessibility service. */
+/**
+ * Talks to the separate 兔酱帮手 app on demand only, releasing the cross-app binding when idle
+ * so vivo's background freezer / security manager does not chain-kill the helper with 兔酱.
+ */
 final class HandsLink {
     interface Done { void finish(JSONArray results, JSONObject ui, String jpeg); }
+    interface AttemptDone { void finish(boolean handled, JSONArray results, JSONObject ui, String jpeg); }
 
+    private static final long BIND_WAIT_MS = 1200L;
+    private static final long IDLE_UNBIND_MS = 15_000L;
     static final String PACKAGE = HandsStatus.PACKAGE;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile IHands hands;
     private static Context boundApp;
     private static String bindError = "";
+    private static boolean uiVisible = false;
+    private static int inFlight = 0;
+    private static final List<Runnable> connectWaiters = new ArrayList<>();
+    private static final Runnable idleRelease = HandsLink::releaseIfIdle;
 
     private static final ServiceConnection CONNECTION = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             bindError = "";
             hands = IHands.Stub.asInterface(binder);
+            MAIN.post(HandsLink::flushWaiters);
         }
-        @Override public void onServiceDisconnected(ComponentName name) { hands = null; }
+        @Override public void onServiceDisconnected(ComponentName name) {
+            hands = null;
+            MAIN.post(HandsLink::flushWaiters);
+        }
         @Override public void onBindingDied(ComponentName name) {
             Context app = boundApp;
             if (app == null) return;
             disconnect(app);
-            connect(app);
+            if (uiVisible && canAttempt(app)) connect(app);
         }
         @Override public void onNullBinding(ComponentName name) {
             if (boundApp != null) disconnect(boundApp);
             bindError = "帮手未提供连接";
+            MAIN.post(HandsLink::flushWaiters);
         }
     };
 
     private HandsLink() {}
+
+    private static synchronized void flushWaiters() {
+        if (connectWaiters.isEmpty()) return;
+        List<Runnable> copy = new ArrayList<>(connectWaiters);
+        connectWaiters.clear();
+        for (Runnable waiter : copy) waiter.run();
+    }
 
     static boolean installed(Context context) {
         try {
@@ -47,6 +71,34 @@ final class HandsLink {
             return true;
         } catch (PackageManager.NameNotFoundException missing) {
             return false;
+        }
+    }
+
+    static boolean canAttempt(Context context) {
+        return ready() || (installed(context) && !Boolean.FALSE.equals(HandsSettings.listed(context)));
+    }
+
+    static synchronized void setUiVisible(Context context, boolean visible) {
+        uiVisible = visible;
+        MAIN.removeCallbacks(idleRelease);
+        if (visible) {
+            if (canAttempt(context)) connect(context);
+        } else {
+            releaseIfIdle();
+        }
+    }
+
+    private static synchronized void releaseIfIdle() {
+        MAIN.removeCallbacks(idleRelease);
+        if (!uiVisible && inFlight <= 0 && connectWaiters.isEmpty() && boundApp != null) {
+            disconnect(boundApp);
+        }
+    }
+
+    private static synchronized void scheduleIdleRelease() {
+        MAIN.removeCallbacks(idleRelease);
+        if (!uiVisible && inFlight <= 0 && connectWaiters.isEmpty() && boundApp != null) {
+            MAIN.postDelayed(idleRelease, IDLE_UNBIND_MS);
         }
     }
 
@@ -73,6 +125,7 @@ final class HandsLink {
     }
 
     static synchronized void disconnect(Context context) {
+        MAIN.removeCallbacks(idleRelease);
         if (boundApp == null) return;
         Context app = boundApp;
         boundApp = null;
@@ -96,7 +149,11 @@ final class HandsLink {
 
     static String state(Context context, boolean ready) {
         if (!installed(context)) return "未安装兔酱帮手";
-        String detail = HandsStatus.describe(HandsSettings.listed(context), hands != null && bindError.isEmpty(), ready);
+        Boolean listed = HandsSettings.listed(context);
+        if (!Boolean.FALSE.equals(listed) && boundApp == null && uiVisible) {
+            connect(context);
+        }
+        String detail = HandsStatus.describe(listed, hands != null && bindError.isEmpty(), ready);
         return detail + (bindError.isEmpty() ? "" : " · " + bindError);
     }
 
@@ -106,25 +163,83 @@ final class HandsLink {
         try { current.cancel(); } catch (Exception ignored) { }
     }
 
-    /** Result is delivered on the main thread; ui == null means failed or dropped. */
-    static void steps(JSONArray steps, boolean image, Done done) {
+    /** Binds on demand if needed, runs steps if accessibility is live, and schedules idle unbind. */
+    static void trySteps(Context context, JSONArray steps, boolean image, AttemptDone done) {
+        if (!canAttempt(context)) {
+            MAIN.post(() -> done.finish(false, null, null, null));
+            return;
+        }
+        if (ready()) {
+            dispatchBoundSteps(steps, image, done);
+            return;
+        }
+        synchronized (HandsLink.class) {
+            connect(context);
+            if (boundApp == null) {
+                MAIN.post(() -> done.finish(false, null, null, null));
+                return;
+            }
+            final boolean[] settled = {false};
+            Runnable check = () -> {
+                synchronized (HandsLink.class) {
+                    if (settled[0]) return;
+                    settled[0] = true;
+                }
+                if (ready()) {
+                    dispatchBoundSteps(steps, image, done);
+                } else {
+                    releaseIfIdle();
+                    MAIN.post(() -> done.finish(false, null, null, null));
+                }
+            };
+            connectWaiters.add(check);
+            MAIN.postDelayed(() -> {
+                boolean removed;
+                synchronized (HandsLink.class) {
+                    removed = connectWaiters.remove(check);
+                }
+                if (removed) check.run();
+            }, BIND_WAIT_MS);
+        }
+    }
+
+    private static void dispatchBoundSteps(JSONArray steps, boolean image, AttemptDone done) {
         IHands current = hands;
-        if (current == null) { MAIN.post(() -> done.finish(failure("兔酱帮手没连上"), null, null)); return; }
+        if (current == null) {
+            releaseIfIdle();
+            MAIN.post(() -> done.finish(false, null, null, null));
+            return;
+        }
+        synchronized (HandsLink.class) {
+            inFlight++;
+            MAIN.removeCallbacks(idleRelease);
+        }
+        final boolean[] completed = {false};
+        Runnable markFinished = () -> {
+            synchronized (HandsLink.class) {
+                if (completed[0]) return;
+                completed[0] = true;
+                inFlight = Math.max(0, inFlight - 1);
+            }
+            scheduleIdleRelease();
+        };
         try {
             current.steps(steps == null ? "[]" : steps.toString(), image, new IHandsCallback.Stub() {
                 @Override public void finish(String results, String ui, String jpeg) {
+                    markFinished.run();
                     MAIN.post(() -> {
                         JSONArray parsedResults;
                         JSONObject parsedUi = null;
                         try { parsedResults = new JSONArray(results == null ? "[]" : results); }
                         catch (Exception bad) { parsedResults = new JSONArray(); }
                         try { if (ui != null) parsedUi = new JSONObject(ui); } catch (Exception ignored) { }
-                        done.finish(parsedResults, parsedUi, jpeg);
+                        done.finish(true, parsedResults, parsedUi, jpeg);
                     });
                 }
             });
         } catch (Exception gone) {
-            MAIN.post(() -> done.finish(failure("兔酱帮手断开了"), null, null));
+            markFinished.run();
+            MAIN.post(() -> done.finish(false, null, null, null));
         }
     }
 
@@ -134,11 +249,5 @@ final class HandsLink {
             if (r != null && !r.optBoolean("ok", true)) return r.optString("note", "失败");
         }
         return null;
-    }
-
-    private static JSONArray failure(String note) {
-        JSONArray results = new JSONArray();
-        try { results.put(new JSONObject().put("ok", false).put("note", note)); } catch (Exception ignored) { }
-        return results;
     }
 }

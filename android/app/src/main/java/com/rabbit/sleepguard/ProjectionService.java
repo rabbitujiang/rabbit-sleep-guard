@@ -104,7 +104,6 @@ public final class ProjectionService extends Service {
             registered = true;
             active = this;
             prefs.setScreenSharing(false); // The legacy control path must not inherit this grant.
-            HandsLink.connect(this);
             ShizukuShell.connect(this);
             controller = new ScreenShareController(this, prefs);
         } catch (RuntimeException e) {

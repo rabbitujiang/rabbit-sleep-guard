@@ -123,7 +123,7 @@ public final class ScreenShareController {
                     if (projection != null && request.has("kind") && !imageOnly(request)) {
                         busy = true;
                         String kind = request.optString("kind");
-                        if (!HandsLink.ready() && !ShellOperator.ready()) failure(request.optString("id"), "accessibility_required_for_controls");
+                        if (!HandsLink.canAttempt(service) && !ShellOperator.ready()) failure(request.optString("id"), "accessibility_required_for_controls");
                         else if ("steps".equals(kind)) handsSteps(request, current);
                         else if ("action".equals(kind)) handsAction(request, current);
                         else failure(request.optString("id"), "unknown_kind");
@@ -309,30 +309,42 @@ public final class ScreenShareController {
         });
     }
 
-    /** 兔酱帮手 when it is alive; otherwise Operit-style Shizuku shell, with the picture from projection. */
+    /** 兔酱帮手 on demand when it is alive; otherwise Operit-style Shizuku shell, with the picture from projection. */
     private void operate(JSONArray list, boolean image, JSONObject request, long current, HandsLink.Done done) {
-        if (HandsLink.ready()) {
-            if (!valid(request, current)) { done.finish(new JSONArray(), null, null); return; }
-            // The helper process may die before replying. Never leave polling busy indefinitely.
-            class Reply implements HandsLink.Done, Runnable {
-                boolean finished;
-                @Override public void finish(JSONArray results, JSONObject ui, String jpeg) {
-                    if (finished) return;
-                    finished = true;
-                    main.removeCallbacks(this);
-                    done.finish(results, ui, jpeg);
-                }
-                @Override public void run() {
-                    if (closed || finished || current != generation) return;
-                    HandsLink.cancel();
-                    finish(new JSONArray().put(object("ok", false, "note", "帮手响应超时")), null, null);
-                }
+        if (!valid(request, current)) { done.finish(new JSONArray(), null, null); return; }
+        // The helper process may die before replying. Never leave polling busy indefinitely.
+        class Reply implements HandsLink.Done, Runnable {
+            boolean finished;
+            @Override public void finish(JSONArray results, JSONObject ui, String jpeg) {
+                if (finished) return;
+                finished = true;
+                main.removeCallbacks(this);
+                done.finish(results, ui, jpeg);
             }
-            Reply reply = new Reply();
-            main.postDelayed(reply, Math.max(1L, request.optLong("expires_at") - System.currentTimeMillis()));
-            HandsLink.steps(list, image, reply);
-            return;
+            @Override public void run() {
+                if (closed || finished || current != generation) return;
+                HandsLink.cancel();
+                finish(new JSONArray().put(object("ok", false, "note", "帮手响应超时")), null, null);
+            }
         }
+        Reply reply = new Reply();
+        main.postDelayed(reply, Math.max(1L, request.optLong("expires_at") - System.currentTimeMillis()));
+        HandsLink.trySteps(service, list, image, (handled, results, ui, jpeg) -> {
+            if (reply.finished) return;
+            if (handled) {
+                reply.finish(results, ui, jpeg);
+                return;
+            }
+            main.removeCallbacks(reply);
+            if (!ShellOperator.ready()) {
+                done.finish(new JSONArray().put(object("ok", false, "note", "兔酱帮手未连接且 Shizuku 不可用")), null, null);
+                return;
+            }
+            runShellFallback(list, image, request, current, done);
+        });
+    }
+
+    private void runShellFallback(JSONArray list, boolean image, JSONObject request, long current, HandsLink.Done done) {
         new ShellOperator(service, () -> valid(request, current)).run(list, (results, ui, ignored) -> {
             if (!image || ui == null || projection == null) { done.finish(results, ui, null); return; }
             projection.capture(frame -> {
