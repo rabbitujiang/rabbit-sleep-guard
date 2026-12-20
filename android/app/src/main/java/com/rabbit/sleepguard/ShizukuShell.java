@@ -4,7 +4,13 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.IBinder;
+import android.os.ParcelFileDescriptor;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -93,6 +99,33 @@ final class ShizukuShell {
                 service = null;
                 if (done != null) done.complete(false, String.valueOf(error));
             }
+        });
+    }
+
+    interface Frame { void complete(Bitmap frame); }
+
+    /** Operit-style `screencap` through Shizuku: no consent dialog, survives screen off. */
+    static void screenshot(Frame done) {
+        WORKER.execute(() -> {
+            IShellService shell = service;
+            Bitmap frame = null;
+            if (shell != null) {
+                try (ParcelFileDescriptor read = shell.screenshot()) {
+                    if (read != null) {
+                        ByteArrayOutputStream bytes = new ByteArrayOutputStream(1 << 20);
+                        try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(read.dup())) {
+                            byte[] buffer = new byte[64 * 1024];
+                            int n;
+                            while ((n = in.read(buffer)) > 0 && bytes.size() < 40 * 1024 * 1024) bytes.write(buffer, 0, n);
+                        }
+                        byte[] png = bytes.toByteArray();
+                        if (png.length > 0) frame = BitmapFactory.decodeByteArray(png, 0, png.length);
+                    }
+                } catch (Exception error) {
+                    service = null;
+                }
+            }
+            done.complete(frame);
         });
     }
 

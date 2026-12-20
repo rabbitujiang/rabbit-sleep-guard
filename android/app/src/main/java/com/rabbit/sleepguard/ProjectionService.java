@@ -37,6 +37,8 @@ public final class ProjectionService extends Service {
     private boolean registered;
     private int width, height;
     private FrameCallback pending;
+    /** True when frames come from Shizuku `screencap`: no MediaProjection, no end on screen off. */
+    private boolean shell;
     private final Runnable timeout = () -> finishFrame(null);
     private final BroadcastReceiver off = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) { end(); }
@@ -62,11 +64,27 @@ public final class ProjectionService extends Service {
     interface FrameCallback { void complete(Bitmap frame); }
 
     static boolean running() { return active != null; }
+    static boolean shellMode() { return active != null && active.shell; }
     static void stop() { if (active != null) active.end(); }
 
     static void start(Context context, Intent grant) {
         context.startForegroundService(new Intent(context, ProjectionService.class)
                 .putExtra("grant", grant));
+    }
+
+    /** Starts sharing through Shizuku instead of a MediaProjection grant. */
+    static void startShell(Context context) {
+        context.startForegroundService(new Intent(context, ProjectionService.class)
+                .putExtra("shell", true));
+    }
+
+    /** Brings Shizuku sharing back after the process was killed, if she never turned it off. */
+    static void resume(Context context) {
+        try {
+            GuardPreferences prefs = new GuardPreferences(context);
+            if (Build.VERSION.SDK_INT >= 30 && !running() && prefs.shellSharing()
+                    && prefs.configured() && ShizukuShell.granted()) startShell(context);
+        } catch (RuntimeException ignored) {}
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -78,13 +96,26 @@ public final class ProjectionService extends Service {
         try {
             GuardPreferences prefs = new GuardPreferences(this);
             Intent grant = intent.getParcelableExtra("grant");
-            if (Build.VERSION.SDK_INT < 30 || grant == null || !prefs.configured()) {
+            shell = grant == null && intent.getBooleanExtra("shell", false);
+            if (Build.VERSION.SDK_INT < 30 || (grant == null && !shell) || !prefs.configured()
+                    || (shell && !ShizukuShell.granted())) {
                 end();
                 return START_NOT_STICKY;
             }
             PendingIntent stop = PendingIntent.getService(this, NOTE,
                     new Intent(this, ProjectionService.class).setAction(STOP),
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            if (shell) {
+                GuardNotification.foreground(this, NOTE, "屏幕共享中（Shizuku）",
+                        "伴侣可按需看屏幕；锁屏时不看，解锁后自动恢复，不用重开",
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, stop);
+                active = this;
+                prefs.setScreenSharing(false); // The legacy control path must not inherit this grant.
+                prefs.setShellSharing(true);
+                ShizukuShell.connect(this);
+                controller = new ScreenShareController(this, prefs);
+                return START_NOT_STICKY;
+            }
             GuardNotification.foreground(this, NOTE, "系统屏幕共享中",
                     "伴侣可按需看屏幕；开了兔酱帮手还能帮你点 · 熄屏结束", ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION, stop);
             projection = getSystemService(MediaProjectionManager.class)
@@ -115,6 +146,16 @@ public final class ProjectionService extends Service {
 
     void capture(FrameCallback done) {
         if (active != this || pending != null) { done.complete(null); return; }
+        if (shell) {
+            pending = done;
+            main.postDelayed(timeout, 6000);
+            ShizukuShell.connect(this);
+            ShizukuShell.screenshot(frame -> main.post(() -> {
+                if (pending == done) finishFrame(frame);
+                else if (frame != null) frame.recycle();
+            }));
+            return;
+        }
         pending = done;
         main.postDelayed(timeout, 4500);
         try { attachReader(); }
@@ -158,6 +199,7 @@ public final class ProjectionService extends Service {
     }
 
     private void end() {
+        if (shell) new GuardPreferences(this).setShellSharing(false);
         release();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();

@@ -43,6 +43,9 @@ public final class FloatingRabbitService extends Service {
             }
             GuardNotification.foreground(this, NOTE, "悬浮兔子", "正在显示未读提醒 · 点此管理",
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE, null);
+            Context app = getApplicationContext();
+            new android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed(() -> ProjectionService.resume(app), 4000);
             if (orb == null) {
                 Context host = this;
                 if (Build.VERSION.SDK_INT >= 30) {

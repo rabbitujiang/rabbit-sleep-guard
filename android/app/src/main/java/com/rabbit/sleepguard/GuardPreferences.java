@@ -146,6 +146,10 @@ public final class GuardPreferences {
         preferences.edit().putBoolean("screen_share_enabled", enabled).apply();
     }
 
+    /** She turned on Shizuku screen sharing and has not turned it off; resumed after process death. */
+    public boolean shellSharing() { return preferences.getBoolean("shell_share_enabled", false); }
+    public void setShellSharing(boolean enabled) { preferences.edit().putBoolean("shell_share_enabled", enabled).apply(); }
+
     public boolean shizukuGuard() { return preferences.getBoolean("shizuku_guard_enabled", false); }
     public void setShizukuGuard(boolean enabled) { preferences.edit().putBoolean("shizuku_guard_enabled", enabled).apply(); }
 

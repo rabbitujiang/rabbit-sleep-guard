@@ -136,6 +136,7 @@ public final class MainActivity extends Activity {
         HandsLink.setUiVisible(this, true);
         OperitLink.setUiVisible(this, true);
         ShizukuShell.connect(this);
+        ProjectionService.resume(this);
         if (guardStatus != null) refreshStatus();
         healthUi.removeCallbacks(updateService);
         updateService.run();
@@ -563,19 +564,30 @@ public final class MainActivity extends Activity {
                 : OrbController.showing() ? "独立悬浮兔子已显示"
                 : !allowed ? "点下方按钮，允许兔酱显示在其他应用上层" : "已获悬浮窗权限 · 暂未显示");
         boolean active = ProjectionService.running();
-        projectionButton.setText(active ? "停止系统共享" : "开始系统共享");
+        projectionButton.setText(active ? "停止共享屏幕" : "开始共享屏幕");
         projectionButton.setEnabled(Build.VERSION.SDK_INT >= 30);
         projectionDetail.setText(Build.VERSION.SDK_INT < 30 ? "看屏幕需要 Android 11 或以上"
-                : active ? "共享中 · 伴侣可以看了" : "没开 · 点上面按钮开始");
+                : active && ProjectionService.shellMode() ? "共享中（Shizuku）· 锁屏不断，解锁就能看"
+                : active ? "共享中（系统授权）· 熄屏会断，开 Shizuku 后重开就不断了"
+                : ShizukuShell.granted() ? "没开 · 点上面按钮开始，走 Shizuku 不用授权"
+                : "没开 · 点上面按钮开始");
     }
 
     private void toggleProjection() {
         if (ProjectionService.running()) {
+            preferences.setShellSharing(false);
             ProjectionService.stop();
             renderCompanions();
             return;
         }
         if (!preferences.configured()) { toast("请先保存服务器连接"); return; }
+        if (Build.VERSION.SDK_INT >= 30 && ShizukuShell.granted()) {
+            try {
+                ProjectionService.startShell(this);
+                projectionButton.postDelayed(this::renderCompanions, 600);
+                return;
+            } catch (RuntimeException error) { /* fall back to the system consent below */ }
+        }
         try {
             startActivityForResult(getSystemService(MediaProjectionManager.class)
                     .createScreenCaptureIntent(), CONSENT);

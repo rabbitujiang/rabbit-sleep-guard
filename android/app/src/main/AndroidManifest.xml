@@ -68,7 +68,10 @@
                 android:value="User-enabled interactive floating rabbit with unread status and a shortcut to open the companion app." />
         </service>
         <service android:name=".ProjectionService" android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
+            android:foregroundServiceType="mediaProjection|specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled screen sharing through Shizuku: a companion may request one screenshot at a time, shown to the user with a toast." />
+        </service>
 
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
